@@ -1,0 +1,503 @@
+package com.bilibilixms.stickermanager;
+
+import android.app.Dialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.Layout;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.PickVisualMediaRequest;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.graphics.Insets;
+import androidx.core.view.GravityCompat;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.drawerlayout.widget.DrawerLayout;
+import androidx.lifecycle.ViewModelProvider;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+
+import com.bilibilixms.stickermanager.NavigationDrawer.Destination;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class MainActivity extends ComponentActivity {
+    private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+    private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+    private final ExecutorService images = Executors.newFixedThreadPool(2);
+    private LibraryViewModel model;
+    private LibraryViewModel.State current = LibraryViewModel.State.loading();
+    private String filter;
+    private DrawerLayout drawer;
+    private NavigationDrawer sidebar;
+    private LinearLayout libraryPage;
+    private CategoryTabs categoryTabs;
+    private CategorySettings categorySettings;
+    private LinearLayout settingsPage;
+    private TextView destinationTitle;
+    private Destination destination = Destination.HOME;
+    private Destination categoryBack = Destination.HOME;
+    private final OnBackPressedCallback pageBack = new OnBackPressedCallback(false) {
+        @Override
+        public void handleOnBackPressed() {
+            if (drawer.isDrawerVisible(sidebar)) {
+                drawer.closeDrawer(sidebar);
+            } else {
+                showDestination(destination == Destination.CATEGORIES ? categoryBack : Destination.HOME);
+            }
+        }
+    };
+    private String restoredDetail;
+    private Dialog detail;
+    private String detailDigest;
+
+    private Button importButton;
+    private EditText search;
+    private Button clearSearch;
+    private TextView count;
+    private LinearLayout statusPanel;
+    private TextView status;
+    private ProgressBar progress;
+    private RecyclerView grid;
+    private StickerAdapter adapter;
+    private ScrollView empty;
+    private StickerStack stack;
+    private TextView emptyTitle;
+    private TextView emptyMessage;
+    private Button emptyAction;
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        model = new ViewModelProvider(this).get(LibraryViewModel.class);
+        ActivityResultLauncher<PickVisualMediaRequest> picker = registerForActivityResult(
+                new ActivityResultContracts.PickMultipleVisualMedia(LibraryStore.MAX_IMPORT_COUNT),
+                model::importImages);
+        if (saved != null) {
+            filter = saved.getString("category");
+            restoredDetail = saved.getString("detail");
+            String previousPage = saved.getBoolean("settings") ? Destination.SETTINGS.name()
+                    : Destination.HOME.name();
+            destination = Destination.valueOf(saved.getString("page", previousPage));
+            categoryBack = Destination.valueOf(saved.getString("categoryBack", Destination.HOME.name()));
+        }
+        PickVisualMediaRequest imagesOnly = new PickVisualMediaRequest.Builder()
+                .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE)
+                .build();
+        createLibrary(() -> {
+            try {
+                picker.launch(imagesOnly);
+            } catch (ActivityNotFoundException error) {
+                Toast.makeText(this, "当前设备没有可用的图片选择器。", Toast.LENGTH_LONG).show();
+            }
+        });
+        getOnBackPressedDispatcher().addCallback(this, pageBack);
+        if (saved != null) {
+            search.setText(saved.getString("query", ""));
+            search.setSelection(search.length());
+        }
+        model.state().observe(this, this::showState);
+        if (saved == null) {
+            importSharedImages(getIntent());
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        importSharedImages(intent);
+    }
+
+    private void importSharedImages(Intent intent) {
+        if (!StickerSharing.isImageShare(intent)) {
+            return;
+        }
+        List<Uri> shared = StickerSharing.sharedImages(intent);
+        if (shared.isEmpty()) {
+            Toast.makeText(this, "分享内容中没有可导入的图片。", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (destination != Destination.HOME) {
+            selectCategory(null);
+        }
+        model.importImages(shared);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("category", filter);
+        out.putString("page", destination.name());
+        out.putString("categoryBack", categoryBack.name());
+        out.putString("query", search.getText().toString());
+        out.putString("detail", detailDigest == null ? restoredDetail : detailDigest);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (detail != null) {
+            detail.dismiss();
+        }
+        categorySettings.dismissDialog();
+        grid.setAdapter(null);
+        images.shutdownNow();
+        super.onDestroy();
+    }
+
+    private void createLibrary(Runnable startImport) {
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        drawer = new DrawerLayout(this);
+        drawer.setId(R.id.navigation_drawer);
+        drawer.setScrimColor(0x71332A58);
+        LinearLayout page = Ui.column(this);
+        page.setBackgroundColor(Ui.PAGE);
+        page.setFocusableInTouchMode(true);
+        drawer.addView(page, new DrawerLayout.LayoutParams(MATCH, MATCH));
+        sidebar = new NavigationDrawer(this, () -> drawer.closeDrawer(sidebar), this::navigateFromDrawer);
+        int screenWidth = getResources().getConfiguration().screenWidthDp;
+        drawer.addView(sidebar, new DrawerLayout.LayoutParams(dp(Math.min(320, screenWidth - 48)),
+                MATCH, GravityCompat.START));
+        drawer.setDrawerTitle(GravityCompat.START, "应用导航");
+        ViewCompat.setOnApplyWindowInsetsListener(drawer, (view, insets) -> {
+            Insets safe = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            Insets keyboard = insets.getInsets(WindowInsetsCompat.Type.ime());
+            page.setPadding(safe.left, safe.top, safe.right, Math.max(safe.bottom, keyboard.bottom));
+            sidebar.applyInsets(safe);
+            return WindowInsetsCompat.CONSUMED;
+        });
+
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        page.addView(heading, pageRow(20, 16, 0));
+
+        ImageButton avatar = Ui.iconButton(this, R.drawable.ic_cheshire_avatar,
+                "打开导航侧边栏", Ui.LAVENDER);
+        avatar.setBackground(Ui.pressable(this, Ui.LAVENDER, 24));
+        avatar.setOnClickListener(view -> {
+            WindowCompat.getInsetsController(getWindow(), search).hide(WindowInsetsCompat.Type.ime());
+            search.clearFocus();
+            drawer.openDrawer(sidebar);
+        });
+        heading.addView(avatar, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+        LinearLayout titleArea = Ui.column(this);
+        LinearLayout.LayoutParams titleLayout = new LinearLayout.LayoutParams(0, WRAP, 1);
+        titleLayout.setMarginStart(dp(12));
+        titleLayout.setMarginEnd(dp(8));
+        heading.addView(titleArea, titleLayout);
+        destinationTitle = Ui.text(this, getText(R.string.app_name), 22, Ui.INK, true);
+        destinationTitle.setBreakStrategy(Layout.BREAK_STRATEGY_BALANCED);
+        destinationTitle.setAccessibilityHeading(true);
+        titleArea.addView(destinationTitle);
+        count = Ui.text(this, "", 13, Ui.MUTED, false);
+        count.setSingleLine(true);
+        count.setEllipsize(TextUtils.TruncateAt.END);
+        titleArea.addView(count);
+
+        importButton = Ui.button(this, "＋ 导入", Ui.PRIMARY, Ui.WHITE);
+        importButton.setContentDescription("导入图片");
+        importButton.setOnClickListener(view -> startImport.run());
+        heading.addView(importButton, new LinearLayout.LayoutParams(WRAP, WRAP));
+
+        createStatus(page);
+        FrameLayout screens = new FrameLayout(this);
+        page.addView(screens, new LinearLayout.LayoutParams(MATCH, 0, 1));
+        libraryPage = Ui.column(this);
+        createSearch(libraryPage);
+        categoryTabs = new CategoryTabs(this, this::selectCategory);
+        libraryPage.addView(categoryTabs, pageRow(0, 0, 8));
+        createContent(libraryPage, startImport);
+        screens.addView(libraryPage, new FrameLayout.LayoutParams(MATCH, MATCH));
+        categorySettings = new CategorySettings(this, this::selectCategory,
+                model::addCategory, model::deleteCategory);
+        screens.addView(categorySettings, new FrameLayout.LayoutParams(MATCH, MATCH));
+        settingsPage = createSettingsPage();
+        screens.addView(settingsPage, new FrameLayout.LayoutParams(MATCH, MATCH));
+        showDestination(destination);
+        setContentView(drawer);
+        page.requestFocus();
+        ViewCompat.requestApplyInsets(drawer);
+        showState(current);
+    }
+
+    private void createSearch(LinearLayout page) {
+        LinearLayout field = new LinearLayout(this);
+        field.setGravity(Gravity.CENTER_VERTICAL);
+        field.setBackground(Ui.outlined(this, Ui.WHITE, 15));
+        field.setPadding(dp(4), 0, dp(3), 0);
+        page.addView(field, pageRow(20, 16, 10));
+
+        search = new EditText(this);
+        search.setSingleLine(true);
+        search.setInputType(InputType.TYPE_CLASS_TEXT);
+        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        search.setTextSize(15);
+        search.setTextColor(Ui.INK);
+        search.setHintTextColor(Ui.MUTED);
+        search.setHint("搜索文件名或图片文字");
+        search.setBackground(null);
+        search.setPadding(dp(10), dp(5), dp(5), dp(5));
+        search.setMinHeight(dp(48));
+        field.addView(search, new LinearLayout.LayoutParams(0, WRAP, 1));
+
+        clearSearch = Ui.button(this, "×", Ui.WHITE, Ui.MUTED);
+        clearSearch.setTextSize(24);
+        clearSearch.setContentDescription("清空搜索");
+        clearSearch.setVisibility(View.GONE);
+        clearSearch.setOnClickListener(view -> search.setText(""));
+        field.addView(clearSearch, new LinearLayout.LayoutParams(dp(48), WRAP));
+
+        search.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_SEARCH) {
+                return false;
+            }
+            WindowCompat.getInsetsController(getWindow(), search).hide(WindowInsetsCompat.Type.ime());
+            search.clearFocus();
+            return true;
+        });
+        search.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence text, int start, int before, int count) {
+                clearSearch.setVisibility(text.length() == 0 ? View.GONE : View.VISIBLE);
+                grid.scrollToPosition(0);
+                showStickers();
+            }
+
+            @Override
+            public void afterTextChanged(Editable text) {}
+        });
+    }
+
+    private LinearLayout createSettingsPage() {
+        LinearLayout page = Ui.column(this);
+        Button categories = Ui.button(this, "分类管理", Ui.WHITE, Ui.INK);
+        categories.setTextSize(16);
+        categories.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        categories.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_nav_categories, 0, 0, 0);
+        categories.setCompoundDrawablePadding(dp(12));
+        categories.setOnClickListener(view -> {
+            categoryBack = Destination.SETTINGS;
+            showDestination(Destination.CATEGORIES);
+        });
+        page.addView(categories, pageRow(20, 22, 0));
+        return page;
+    }
+
+    private void navigateFromDrawer(Destination target) {
+        categoryBack = Destination.HOME;
+        if (target == Destination.HOME) {
+            selectCategory(null);
+        } else {
+            showDestination(target);
+            drawer.closeDrawer(sidebar);
+        }
+    }
+
+    private void selectCategory(String id) {
+        filter = id;
+        showDestination(Destination.HOME);
+        grid.scrollToPosition(0);
+        showStickers();
+        drawer.closeDrawer(sidebar);
+    }
+
+    private void showDestination(Destination target) {
+        if (destination == Destination.CATEGORIES && target != Destination.CATEGORIES) {
+            categorySettings.dismissDialog();
+        }
+        destination = target;
+        boolean home = target == Destination.HOME;
+        pageBack.setEnabled(!home);
+        destinationTitle.setText(home ? getText(R.string.app_name) : target.title);
+        count.setVisibility(home ? View.VISIBLE : View.GONE);
+        importButton.setVisibility(home ? View.VISIBLE : View.GONE);
+        libraryPage.setVisibility(home ? View.VISIBLE : View.GONE);
+        categorySettings.setVisibility(target == Destination.CATEGORIES ? View.VISIBLE : View.GONE);
+        settingsPage.setVisibility(target == Destination.SETTINGS ? View.VISIBLE : View.GONE);
+        sidebar.select(target);
+        updateCategoryView();
+    }
+
+    private void createStatus(LinearLayout page) {
+        statusPanel = Ui.column(this);
+        statusPanel.setBackground(Ui.surface(this, Ui.LAVENDER, 13));
+        statusPanel.setPadding(dp(12), dp(7), dp(12), dp(7));
+        page.addView(statusPanel, pageRow(20, 12, 0));
+        status = Ui.text(this, "", 13, Ui.INK, false);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        statusPanel.addView(status, new LinearLayout.LayoutParams(MATCH, WRAP));
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        statusPanel.addView(progress, new LinearLayout.LayoutParams(MATCH, dp(8)));
+    }
+
+    private void createContent(LinearLayout page, Runnable startImport) {
+        FrameLayout content = new FrameLayout(this);
+        page.addView(content, new LinearLayout.LayoutParams(MATCH, 0, 1));
+        grid = new RecyclerView(this);
+        grid.setId(R.id.sticker_grid);
+        grid.setClipToPadding(false);
+        grid.setPadding(dp(15), 0, dp(15), dp(12));
+        int screenWidth = getResources().getConfiguration().screenWidthDp;
+        int columns = screenWidth >= 840 ? 4 : screenWidth >= 560 ? 3 : 2;
+        grid.setLayoutManager(new GridLayoutManager(this, columns));
+        adapter = new StickerAdapter(images, this::openSticker);
+        adapter.setStateRestorationPolicy(RecyclerView.Adapter.StateRestorationPolicy.PREVENT_WHEN_EMPTY);
+        grid.setAdapter(adapter);
+        content.addView(grid, new FrameLayout.LayoutParams(MATCH, MATCH));
+
+        empty = new ScrollView(this);
+        empty.setFillViewport(true);
+        content.addView(empty, new FrameLayout.LayoutParams(MATCH, MATCH));
+        LinearLayout card = Ui.column(this);
+        card.setGravity(Gravity.CENTER);
+        card.setPadding(dp(26), dp(22), dp(26), dp(34));
+        empty.addView(card, new ScrollView.LayoutParams(MATCH, WRAP));
+
+        stack = new StickerStack(this);
+        card.addView(stack, new LinearLayout.LayoutParams(dp(160), dp(120)));
+        emptyTitle = Ui.text(this, "", 23, Ui.INK, true);
+        emptyTitle.setGravity(Gravity.CENTER);
+        emptyTitle.setAccessibilityHeading(true);
+        card.addView(emptyTitle, pageRow(0, 10, 0));
+        emptyMessage = Ui.text(this, "", 15, Ui.MUTED, false);
+        emptyMessage.setGravity(Gravity.CENTER);
+        card.addView(emptyMessage, pageRow(0, 7, 0));
+        emptyAction = Ui.button(this, "从相册导入", Ui.PRIMARY, Ui.WHITE);
+        emptyAction.setOnClickListener(view -> startImport.run());
+        LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(WRAP, WRAP);
+        action.topMargin = dp(16);
+        card.addView(emptyAction, action);
+    }
+
+    private void showState(LibraryViewModel.State state) {
+        boolean changed = state.stickers != current.stickers;
+        current = state;
+        importButton.setEnabled(!state.busy);
+        importButton.setAlpha(state.busy ? 0.58f : 1f);
+        updateCategoryView();
+        statusPanel.setVisibility(state.busy || !state.message.isEmpty() ? View.VISIBLE : View.GONE);
+        progress.setVisibility(state.total > 0 ? View.VISIBLE : View.GONE);
+        if (state.total > 0) {
+            status.setText("正在导入并识别 " + state.processed + " / " + state.total + " 张");
+            progress.setMax(state.total);
+            progress.setProgress(state.processed);
+        } else {
+            status.setText(state.message);
+        }
+        if (changed || state.stickers.isEmpty()) {
+            showStickers();
+        }
+        if (restoredDetail != null) {
+            for (Sticker sticker : state.stickers) {
+                if (sticker.digest.equals(restoredDetail)) {
+                    restoredDetail = null;
+                    openSticker(sticker);
+                    break;
+                }
+            }
+            if (!state.busy) {
+                restoredDetail = null;
+            }
+        }
+    }
+
+    private void updateCategoryView() {
+        String title = null;
+        for (LibraryCategory category : current.categories) {
+            if (category.id.equals(filter)) {
+                title = category.title;
+                break;
+            }
+        }
+        if (title == null && !current.busy) {
+            filter = null;
+        }
+        count.setText(title == null ? "本地收藏 " + current.stickers.size() + " 张" : title);
+        categoryTabs.render(current.categories, filter);
+        categorySettings.render(current.categories, filter, current.busy);
+    }
+
+    private void showStickers() {
+        String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+        List<Sticker> visible = new ArrayList<>();
+        for (Sticker sticker : current.stickers) {
+            if ((filter == null || filter.equals(sticker.category.id)) && sticker.matches(query)) {
+                visible.add(sticker);
+            }
+        }
+        adapter.submitList(visible);
+        grid.setVisibility(visible.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!visible.isEmpty() || (current.busy && current.stickers.isEmpty())) {
+            empty.setVisibility(View.GONE);
+            return;
+        }
+
+        empty.setVisibility(View.VISIBLE);
+        boolean newLibrary = current.stickers.isEmpty();
+        stack.setVisibility(newLibrary ? View.VISIBLE : View.GONE);
+        emptyAction.setVisibility(newLibrary ? View.VISIBLE : View.GONE);
+        if (newLibrary) {
+            emptyTitle.setText("表情包库还是空的");
+            emptyMessage.setText("从相册导入图片，自动识别并分类。");
+        } else if (!query.isEmpty()) {
+            emptyTitle.setText("没有找到匹配的表情包");
+            emptyMessage.setText("试试其他关键词，或切换到「全部」。");
+        } else {
+            emptyTitle.setText("这个分类还没有图片");
+            emptyMessage.setText("可以在表情包详情里修改分类。");
+        }
+    }
+
+    private void openSticker(Sticker sticker) {
+        if (detail != null && detail.isShowing()) {
+            return;
+        }
+        detailDigest = sticker.digest;
+        detail = new StickerDetail(this, sticker, current.categories,
+                category -> model.setCategory(sticker, category),
+                () -> model.delete(sticker), !current.busy).show(images, () -> {
+                    detail = null;
+                    detailDigest = null;
+                });
+    }
+
+    private LinearLayout.LayoutParams pageRow(int side, int top, int bottom) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(MATCH, WRAP);
+        params.setMargins(dp(side), dp(top), dp(side), dp(bottom));
+        return params;
+    }
+
+    private int dp(float value) {
+        return Ui.dp(this, value);
+    }
+}

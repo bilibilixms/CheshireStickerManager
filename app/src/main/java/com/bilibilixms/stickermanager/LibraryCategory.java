@@ -1,0 +1,20 @@
+package com.bilibilixms.stickermanager;
+
+import java.util.Locale;
+
+final class LibraryCategory {
+    static final String ALL_TITLE = "全部";
+    static final LibraryCategory UNASSIGNED = new LibraryCategory("", "未分类");
+
+    final String id;
+    final String title;
+
+    LibraryCategory(String id, String title) {
+        this.id = id;
+        this.title = title;
+    }
+
+    static String titleKey(String title) {
+        return title.toLowerCase(Locale.ROOT);
+    }
+}
