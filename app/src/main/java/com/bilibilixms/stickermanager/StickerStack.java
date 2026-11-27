@@ -9,9 +9,13 @@ import android.view.View;
 final class StickerStack extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path contour = new Path();
+    private final int shadow;
+    private final int accent;
 
     StickerStack(Context context) {
         super(context);
+        shadow = context.getColor(R.color.ui_stack_shadow);
+        accent = context.getColor(Ui.PRIMARY);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         paint.setStrokeCap(Paint.Cap.ROUND);
     }
@@ -25,7 +29,7 @@ final class StickerStack extends View {
         canvas.scale(scale, scale);
 
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xFFE5E1FF);
+        paint.setColor(shadow);
         canvas.drawOval(32, 99, 135, 112, paint);
         canvas.save();
         canvas.rotate(13, 91, 58);
@@ -62,7 +66,7 @@ final class StickerStack extends View {
         paint.setColor(0xFFF4C765);
         canvas.drawPath(contour, paint);
 
-        paint.setColor(Ui.INK);
+        paint.setColor(0xFF272047);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(4);
         canvas.drawLine(55, 50, 55, 55, paint);
@@ -71,7 +75,7 @@ final class StickerStack extends View {
         canvas.restore();
 
         paint.setStrokeWidth(2.5f);
-        paint.setColor(Ui.PRIMARY);
+        paint.setColor(accent);
         canvas.drawLine(141, 32, 141, 46, paint);
         canvas.drawLine(134, 39, 148, 39, paint);
         canvas.restore();

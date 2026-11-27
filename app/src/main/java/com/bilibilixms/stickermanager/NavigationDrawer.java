@@ -2,7 +2,6 @@ package com.bilibilixms.stickermanager;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
-import android.graphics.Color;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -18,8 +17,9 @@ import java.util.function.Consumer;
 final class NavigationDrawer extends LinearLayout {
     enum Destination {
         HOME("主页", R.drawable.ic_nav_home),
-        CATEGORIES("分类", R.drawable.ic_nav_categories),
-        SETTINGS("设置", R.drawable.ic_nav_settings);
+        CATEGORIES("分类管理", R.drawable.ic_nav_categories),
+        SETTINGS("设置", R.drawable.ic_nav_settings),
+        INFO("信息", R.drawable.ic_nav_info);
 
         final String title;
         final int icon;
@@ -35,7 +35,7 @@ final class NavigationDrawer extends LinearLayout {
     NavigationDrawer(Context context, Runnable close, Consumer<Destination> navigate) {
         super(context);
         setOrientation(VERTICAL);
-        setBackgroundColor(Ui.PAGE);
+        setBackgroundColor(context.getColor(Ui.PAGE));
         applyInsets(Insets.NONE);
 
         LinearLayout heading = new LinearLayout(context);
@@ -45,15 +45,15 @@ final class NavigationDrawer extends LinearLayout {
         title.setAccessibilityHeading(true);
         title.setPaddingRelative(dp(4), 0, dp(8), 0);
         heading.addView(title, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-        Button closeButton = Ui.button(context, "×", Ui.LAVENDER, Ui.PRIMARY);
+        Button closeButton = Ui.button(context, "×", Ui.ACCENT_SURFACE, Ui.PRIMARY);
         closeButton.setTextSize(23);
         closeButton.setContentDescription("关闭导航侧边栏");
         closeButton.setOnClickListener(view -> close.run());
         heading.addView(closeButton, new LayoutParams(dp(48), dp(48)));
 
-        for (Destination destination : Destination.values()) {
-            addDestination(destination, navigate);
-        }
+        addDestination(Destination.HOME, navigate);
+        addDestination(Destination.CATEGORIES, navigate);
+        addDestination(Destination.SETTINGS, navigate);
     }
 
     void applyInsets(Insets safe) {
@@ -81,8 +81,8 @@ final class NavigationDrawer extends LinearLayout {
     }
 
     private void style(Button button, boolean active) {
-        int text = active ? Ui.PRIMARY : Ui.INK;
-        int fill = active ? Ui.LAVENDER : Color.TRANSPARENT;
+        int text = getContext().getColor(active ? Ui.PRIMARY : Ui.INK);
+        int fill = active ? Ui.ACCENT_SURFACE : android.R.color.transparent;
         button.setTextColor(text);
         button.setCompoundDrawableTintList(ColorStateList.valueOf(text));
         button.setSelected(active);

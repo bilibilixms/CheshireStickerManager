@@ -50,7 +50,7 @@ final class StickerDetail {
         dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
 
         ScrollView scroll = new ScrollView(activity);
-        scroll.setBackground(Ui.surface(activity, Ui.WHITE, 24));
+        scroll.setBackground(Ui.surface(activity, Ui.SURFACE, 24));
         scroll.setClipToOutline(true);
         LinearLayout body = Ui.column(activity);
         int space = Ui.dp(activity, 16);
@@ -97,9 +97,9 @@ final class StickerDetail {
         }
 
         LinearLayout shares = row(body, 16);
-        action(shares, "分享到微信", Ui.PRIMARY, Ui.WHITE,
+        action(shares, "分享到微信", Ui.PRIMARY, Ui.ON_PRIMARY,
                 () -> StickerSharing.send(activity, sticker, StickerSharing.Target.WECHAT));
-        action(shares, "分享到 QQ", Ui.LAVENDER, Ui.INK,
+        action(shares, "分享到 QQ", Ui.ACCENT_SURFACE, Ui.INK,
                 () -> StickerSharing.send(activity, sticker, StickerSharing.Target.QQ));
 
         LinearLayout management = row(body, 8);

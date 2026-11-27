@@ -2,7 +2,10 @@ package com.bilibilixms.stickermanager;
 
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
@@ -21,6 +24,7 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -50,8 +54,10 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends ComponentActivity {
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+    private static final String NIGHT_MODE = "night_mode";
     private final ExecutorService images = Executors.newFixedThreadPool(2);
     private LibraryViewModel model;
+    private ThemeTransition themeTransition;
     private LibraryViewModel.State current = LibraryViewModel.State.loading();
     private String filter;
     private DrawerLayout drawer;
@@ -60,16 +66,16 @@ public final class MainActivity extends ComponentActivity {
     private CategoryTabs categoryTabs;
     private CategorySettings categorySettings;
     private LinearLayout settingsPage;
+    private ProjectInfo infoPage;
     private TextView destinationTitle;
     private Destination destination = Destination.HOME;
-    private Destination categoryBack = Destination.HOME;
     private final OnBackPressedCallback pageBack = new OnBackPressedCallback(false) {
         @Override
         public void handleOnBackPressed() {
             if (drawer.isDrawerVisible(sidebar)) {
                 drawer.closeDrawer(sidebar);
             } else {
-                showDestination(destination == Destination.CATEGORIES ? categoryBack : Destination.HOME);
+                showDestination(destination == Destination.INFO ? Destination.SETTINGS : Destination.HOME);
             }
         }
     };
@@ -93,9 +99,24 @@ public final class MainActivity extends ComponentActivity {
     private Button emptyAction;
 
     @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        Configuration appearance = new Configuration();
+        appearance.uiMode = appearancePreferences(base).getBoolean(NIGHT_MODE, false)
+                ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
+        applyOverrideConfiguration(appearance);
+    }
+
+    private static SharedPreferences appearancePreferences(Context context) {
+        return context.getSharedPreferences("appearance", Context.MODE_PRIVATE);
+    }
+
+    @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        model = new ViewModelProvider(this).get(LibraryViewModel.class);
+        ViewModelProvider viewModels = new ViewModelProvider(this);
+        model = viewModels.get(LibraryViewModel.class);
+        themeTransition = viewModels.get(ThemeTransition.class);
         ActivityResultLauncher<PickVisualMediaRequest> picker = registerForActivityResult(
                 new ActivityResultContracts.PickMultipleVisualMedia(LibraryStore.MAX_IMPORT_COUNT),
                 model::importImages);
@@ -105,7 +126,6 @@ public final class MainActivity extends ComponentActivity {
             String previousPage = saved.getBoolean("settings") ? Destination.SETTINGS.name()
                     : Destination.HOME.name();
             destination = Destination.valueOf(saved.getString("page", previousPage));
-            categoryBack = Destination.valueOf(saved.getString("categoryBack", Destination.HOME.name()));
         }
         PickVisualMediaRequest imagesOnly = new PickVisualMediaRequest.Builder()
                 .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE)
@@ -154,7 +174,6 @@ public final class MainActivity extends ComponentActivity {
         super.onSaveInstanceState(out);
         out.putString("category", filter);
         out.putString("page", destination.name());
-        out.putString("categoryBack", categoryBack.name());
         out.putString("query", search.getText().toString());
         out.putString("detail", detailDigest == null ? restoredDetail : detailDigest);
     }
@@ -174,9 +193,9 @@ public final class MainActivity extends ComponentActivity {
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         drawer = new DrawerLayout(this);
         drawer.setId(R.id.navigation_drawer);
-        drawer.setScrimColor(0x71332A58);
+        drawer.setScrimColor(getColor(R.color.ui_drawer_scrim));
         LinearLayout page = Ui.column(this);
-        page.setBackgroundColor(Ui.PAGE);
+        page.setBackgroundColor(getColor(Ui.PAGE));
         page.setFocusableInTouchMode(true);
         drawer.addView(page, new DrawerLayout.LayoutParams(MATCH, MATCH));
         sidebar = new NavigationDrawer(this, () -> drawer.closeDrawer(sidebar), this::navigateFromDrawer);
@@ -198,8 +217,8 @@ public final class MainActivity extends ComponentActivity {
         page.addView(heading, pageRow(20, 16, 0));
 
         ImageButton avatar = Ui.iconButton(this, R.drawable.ic_cheshire_avatar,
-                "打开导航侧边栏", Ui.LAVENDER);
-        avatar.setBackground(Ui.pressable(this, Ui.LAVENDER, 24));
+                "打开导航侧边栏", Ui.ACCENT_SURFACE);
+        avatar.setBackground(Ui.pressable(this, Ui.ACCENT_SURFACE, 24));
         avatar.setOnClickListener(view -> {
             WindowCompat.getInsetsController(getWindow(), search).hide(WindowInsetsCompat.Type.ime());
             search.clearFocus();
@@ -221,7 +240,7 @@ public final class MainActivity extends ComponentActivity {
         count.setEllipsize(TextUtils.TruncateAt.END);
         titleArea.addView(count);
 
-        importButton = Ui.button(this, "＋ 导入", Ui.PRIMARY, Ui.WHITE);
+        importButton = Ui.button(this, "＋ 导入", Ui.PRIMARY, Ui.ON_PRIMARY);
         importButton.setContentDescription("导入图片");
         importButton.setOnClickListener(view -> startImport.run());
         heading.addView(importButton, new LinearLayout.LayoutParams(WRAP, WRAP));
@@ -240,8 +259,11 @@ public final class MainActivity extends ComponentActivity {
         screens.addView(categorySettings, new FrameLayout.LayoutParams(MATCH, MATCH));
         settingsPage = createSettingsPage();
         screens.addView(settingsPage, new FrameLayout.LayoutParams(MATCH, MATCH));
+        infoPage = new ProjectInfo(this);
+        screens.addView(infoPage, new FrameLayout.LayoutParams(MATCH, MATCH));
         showDestination(destination);
         setContentView(drawer);
+        themeTransition.fadeInto(drawer);
         page.requestFocus();
         ViewCompat.requestApplyInsets(drawer);
         showState(current);
@@ -250,7 +272,7 @@ public final class MainActivity extends ComponentActivity {
     private void createSearch(LinearLayout page) {
         LinearLayout field = new LinearLayout(this);
         field.setGravity(Gravity.CENTER_VERTICAL);
-        field.setBackground(Ui.outlined(this, Ui.WHITE, 15));
+        field.setBackground(Ui.outlined(this, Ui.SURFACE, 15));
         field.setPadding(dp(4), 0, dp(3), 0);
         page.addView(field, pageRow(20, 16, 10));
 
@@ -259,15 +281,15 @@ public final class MainActivity extends ComponentActivity {
         search.setInputType(InputType.TYPE_CLASS_TEXT);
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         search.setTextSize(15);
-        search.setTextColor(Ui.INK);
-        search.setHintTextColor(Ui.MUTED);
+        search.setTextColor(getColor(Ui.INK));
+        search.setHintTextColor(getColor(Ui.MUTED));
         search.setHint("搜索文件名或图片文字");
         search.setBackground(null);
         search.setPadding(dp(10), dp(5), dp(5), dp(5));
         search.setMinHeight(dp(48));
         field.addView(search, new LinearLayout.LayoutParams(0, WRAP, 1));
 
-        clearSearch = Ui.button(this, "×", Ui.WHITE, Ui.MUTED);
+        clearSearch = Ui.button(this, "×", Ui.SURFACE, Ui.MUTED);
         clearSearch.setTextSize(24);
         clearSearch.setContentDescription("清空搜索");
         clearSearch.setVisibility(View.GONE);
@@ -300,21 +322,34 @@ public final class MainActivity extends ComponentActivity {
 
     private LinearLayout createSettingsPage() {
         LinearLayout page = Ui.column(this);
-        Button categories = Ui.button(this, "分类管理", Ui.WHITE, Ui.INK);
-        categories.setTextSize(16);
-        categories.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        categories.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_nav_categories, 0, 0, 0);
-        categories.setCompoundDrawablePadding(dp(12));
-        categories.setOnClickListener(view -> {
-            categoryBack = Destination.SETTINGS;
-            showDestination(Destination.CATEGORIES);
+        SharedPreferences appearance = appearancePreferences(this);
+        Switch nightMode = new Switch(this);
+        nightMode.setText("夜间模式");
+        nightMode.setTextSize(16);
+        nightMode.setTextColor(getColor(Ui.INK));
+        nightMode.setMinHeight(dp(52));
+        nightMode.setPaddingRelative(dp(14), dp(4), dp(14), dp(4));
+        nightMode.setShowText(false);
+        nightMode.setBackground(Ui.pressable(this, Ui.SURFACE, 14));
+        nightMode.setChecked(appearance.getBoolean(NIGHT_MODE, false));
+        nightMode.setOnCheckedChangeListener((button, enabled) -> {
+            themeTransition.capture(drawer);
+            appearance.edit().putBoolean(NIGHT_MODE, enabled).apply();
+            recreate();
         });
-        page.addView(categories, pageRow(20, 22, 0));
+        page.addView(nightMode, pageRow(20, 22, 0));
+
+        Button info = Ui.button(this, Destination.INFO.title, Ui.SURFACE, Ui.INK);
+        info.setTextSize(16);
+        info.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        info.setCompoundDrawablesRelativeWithIntrinsicBounds(Destination.INFO.icon, 0, 0, 0);
+        info.setCompoundDrawablePadding(dp(12));
+        info.setOnClickListener(view -> showDestination(Destination.INFO));
+        page.addView(info, pageRow(20, 12, 0));
         return page;
     }
 
     private void navigateFromDrawer(Destination target) {
-        categoryBack = Destination.HOME;
         if (target == Destination.HOME) {
             selectCategory(null);
         } else {
@@ -344,13 +379,15 @@ public final class MainActivity extends ComponentActivity {
         libraryPage.setVisibility(home ? View.VISIBLE : View.GONE);
         categorySettings.setVisibility(target == Destination.CATEGORIES ? View.VISIBLE : View.GONE);
         settingsPage.setVisibility(target == Destination.SETTINGS ? View.VISIBLE : View.GONE);
-        sidebar.select(target);
+        infoPage.setVisibility(target == Destination.INFO ? View.VISIBLE : View.GONE);
+        sidebar.select(target == Destination.INFO ? Destination.SETTINGS : target);
+        updateStatusVisibility();
         updateCategoryView();
     }
 
     private void createStatus(LinearLayout page) {
         statusPanel = Ui.column(this);
-        statusPanel.setBackground(Ui.surface(this, Ui.LAVENDER, 13));
+        statusPanel.setBackground(Ui.surface(this, Ui.ACCENT_SURFACE, 13));
         statusPanel.setPadding(dp(12), dp(7), dp(12), dp(7));
         page.addView(statusPanel, pageRow(20, 12, 0));
         status = Ui.text(this, "", 13, Ui.INK, false);
@@ -392,7 +429,7 @@ public final class MainActivity extends ComponentActivity {
         emptyMessage = Ui.text(this, "", 15, Ui.MUTED, false);
         emptyMessage.setGravity(Gravity.CENTER);
         card.addView(emptyMessage, pageRow(0, 7, 0));
-        emptyAction = Ui.button(this, "从相册导入", Ui.PRIMARY, Ui.WHITE);
+        emptyAction = Ui.button(this, "从相册导入", Ui.PRIMARY, Ui.ON_PRIMARY);
         emptyAction.setOnClickListener(view -> startImport.run());
         LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(WRAP, WRAP);
         action.topMargin = dp(16);
@@ -405,7 +442,7 @@ public final class MainActivity extends ComponentActivity {
         importButton.setEnabled(!state.busy);
         importButton.setAlpha(state.busy ? 0.58f : 1f);
         updateCategoryView();
-        statusPanel.setVisibility(state.busy || !state.message.isEmpty() ? View.VISIBLE : View.GONE);
+        updateStatusVisibility();
         progress.setVisibility(state.total > 0 ? View.VISIBLE : View.GONE);
         if (state.total > 0) {
             status.setText("正在导入并识别 " + state.processed + " / " + state.total + " 张");
@@ -429,6 +466,12 @@ public final class MainActivity extends ComponentActivity {
                 restoredDetail = null;
             }
         }
+    }
+
+    private void updateStatusVisibility() {
+        boolean libraryScreen = destination == Destination.HOME || destination == Destination.CATEGORIES;
+        boolean visible = libraryScreen && (current.busy || !current.message.isEmpty());
+        statusPanel.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
     private void updateCategoryView() {

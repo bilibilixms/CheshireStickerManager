@@ -1,8 +1,6 @@
 package com.bilibilixms.stickermanager;
 
 import android.content.Context;
-import android.content.res.ColorStateList;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -13,15 +11,17 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import androidx.annotation.ColorRes;
+
 final class Ui {
-    static final int PAGE = 0xFFF5F4FA;
-    static final int WHITE = Color.WHITE;
-    static final int INK = 0xFF272047;
-    static final int MUTED = 0xFF625B78;
-    static final int PRIMARY = 0xFF5143C6;
-    static final int LAVENDER = 0xFFE7E2FF;
-    static final int BORDER = 0xFFE3DFED;
-    static final int RED = 0xFFA23C57;
+    static final int PAGE = R.color.ui_page;
+    static final int SURFACE = R.color.ui_surface;
+    static final int INK = R.color.ui_ink;
+    static final int MUTED = R.color.ui_muted;
+    static final int PRIMARY = R.color.ui_primary;
+    static final int ON_PRIMARY = R.color.ui_on_primary;
+    static final int ACCENT_SURFACE = R.color.ui_accent_surface;
+    static final int RED = R.color.ui_red;
 
     private Ui() {}
 
@@ -29,36 +29,36 @@ final class Ui {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
-    static GradientDrawable surface(Context context, int color, int radius) {
+    static GradientDrawable surface(Context context, @ColorRes int color, int radius) {
         GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
+        shape.setColor(context.getColor(color));
         shape.setCornerRadius(dp(context, radius));
         return shape;
     }
 
-    static GradientDrawable outlined(Context context, int color, int radius) {
+    static GradientDrawable outlined(Context context, @ColorRes int color, int radius) {
         GradientDrawable shape = surface(context, color, radius);
-        shape.setStroke(dp(context, 1), BORDER);
+        shape.setStroke(dp(context, 1), context.getColor(R.color.ui_border));
         return shape;
     }
 
-    static RippleDrawable pressable(Context context, int color, int radius) {
-        return new RippleDrawable(ColorStateList.valueOf(0x265143C6),
-                surface(context, color, radius), surface(context, WHITE, radius));
+    static RippleDrawable pressable(Context context, @ColorRes int color, int radius) {
+        return new RippleDrawable(context.getColorStateList(R.color.ui_ripple),
+                surface(context, color, radius), surface(context, SURFACE, radius));
     }
 
-    static TextView text(Context context, CharSequence value, int size, int color, boolean bold) {
+    static TextView text(Context context, CharSequence value, int size, @ColorRes int color, boolean bold) {
         TextView view = new TextView(context);
         view.setText(value);
         view.setTextSize(size);
-        view.setTextColor(color);
+        view.setTextColor(context.getColor(color));
         if (bold) {
             view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         }
         return view;
     }
 
-    static ImageButton iconButton(Context context, int icon, String label, int fill) {
+    static ImageButton iconButton(Context context, int icon, String label, @ColorRes int fill) {
         ImageButton view = new ImageButton(context);
         view.setImageResource(icon);
         view.setContentDescription(label);
@@ -68,12 +68,12 @@ final class Ui {
         return view;
     }
 
-    static Button button(Context context, CharSequence value, int fill, int color) {
+    static Button button(Context context, CharSequence value, @ColorRes int fill, @ColorRes int color) {
         Button view = new Button(context);
         view.setText(value);
         view.setAllCaps(false);
         view.setTextSize(14);
-        view.setTextColor(color);
+        view.setTextColor(context.getColor(color));
         view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         view.setGravity(Gravity.CENTER);
         view.setMinWidth(0);

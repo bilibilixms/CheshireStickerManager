@@ -1,0 +1,78 @@
+package com.bilibilixms.stickermanager;
+
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+final class ProjectInfo extends ScrollView {
+    private static final String REPOSITORY = "https://github.com/bilibilixms/CheshireStickerManager";
+    private static final int MATCH = LayoutParams.MATCH_PARENT;
+    private static final int WRAP = LayoutParams.WRAP_CONTENT;
+
+    ProjectInfo(Context context) {
+        super(context);
+        LinearLayout content = Ui.column(context);
+        content.setPadding(dp(20), dp(22), dp(20), dp(24));
+        addView(content, new LayoutParams(MATCH, WRAP));
+
+        TextView appName = Ui.text(context, context.getText(R.string.app_name), 20, Ui.INK, true);
+        addRow(content, appName, 0);
+        addRow(content, Ui.text(context, "当前版本 " + BuildConfig.VERSION_NAME, 14, Ui.MUTED, false), 4);
+
+        addSection(content, "项目仓库");
+        TextView address = Ui.text(context, REPOSITORY + ".git", 14, Ui.PRIMARY, false);
+        address.setTextIsSelectable(true);
+        addRow(content, address, 6);
+        Button open = Ui.button(context, "打开 GitHub", Ui.ACCENT_SURFACE, Ui.PRIMARY);
+        open.setOnClickListener(view -> openRepository());
+        LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(WRAP, WRAP);
+        action.topMargin = dp(8);
+        content.addView(open, action);
+
+        addSection(content, "使用许可");
+        addBody(content, "允许个人非商业使用。禁止倒卖项目源码或安装包，禁止利用本项目盈利。", 6);
+
+        addSection(content, "更新与修复");
+        addRow(content, Ui.text(context, "本次更新", 14, Ui.INK, true), 8);
+        addBody(content, "设置页新增夜间模式开关和项目信息。侧边栏可直接打开分类管理。", 4);
+        addRow(content, Ui.text(context, "v0.1.0 · 首次发布", 14, Ui.INK, true), 12);
+        addBody(content, "支持批量导入、自动去重、离线文字识别、分类管理和图片分享。", 4);
+    }
+
+    private void addSection(LinearLayout content, String title) {
+        TextView heading = Ui.text(getContext(), title, 16, Ui.INK, true);
+        heading.setAccessibilityHeading(true);
+        addRow(content, heading, 22);
+    }
+
+    private void addBody(LinearLayout content, String text, int top) {
+        TextView body = Ui.text(getContext(), text, 15, Ui.MUTED, false);
+        body.setLineSpacing(dp(3), 1f);
+        addRow(content, body, top);
+    }
+
+    private void addRow(LinearLayout content, TextView text, int top) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(MATCH, WRAP);
+        params.topMargin = dp(top);
+        content.addView(text, params);
+    }
+
+    private void openRepository() {
+        Context context = getContext();
+        try {
+            context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY)));
+        } catch (ActivityNotFoundException error) {
+            Toast.makeText(context, "没有可用的浏览器，可以复制仓库地址。", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private int dp(int value) {
+        return Ui.dp(getContext(), value);
+    }
+}

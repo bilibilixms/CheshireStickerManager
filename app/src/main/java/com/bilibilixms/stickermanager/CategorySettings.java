@@ -2,7 +2,6 @@ package com.bilibilixms.stickermanager;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.graphics.Color;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -41,10 +40,10 @@ final class CategorySettings extends LinearLayout {
         this.createCategory = createCategory;
         this.deleteCategory = deleteCategory;
         setOrientation(VERTICAL);
-        setBackgroundColor(Ui.PAGE);
+        setBackgroundColor(activity.getColor(Ui.PAGE));
         setPadding(dp(20), dp(22), dp(20), dp(12));
 
-        add = Ui.button(activity, "＋ 新增分类", Ui.LAVENDER, Ui.PRIMARY);
+        add = Ui.button(activity, "＋ 新增分类", Ui.ACCENT_SURFACE, Ui.PRIMARY);
         add.setOnClickListener(view -> promptForName());
         LayoutParams addLayout = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         addLayout.bottomMargin = dp(12);
@@ -80,13 +79,13 @@ final class CategorySettings extends LinearLayout {
     private void addRow(String title, LibraryCategory category) {
         LinearLayout row = new LinearLayout(activity);
         LayoutParams rowLayout = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        row.setBackground(Ui.surface(activity, Ui.WHITE, 13));
+        row.setBackground(Ui.surface(activity, Ui.SURFACE, 13));
         rowLayout.bottomMargin = dp(6);
         rows.addView(row, rowLayout);
 
         String id = category == null ? null : category.id;
         boolean active = Objects.equals(id, selected);
-        Button label = Ui.button(activity, title, active ? Ui.LAVENDER : Ui.WHITE,
+        Button label = Ui.button(activity, title, active ? Ui.ACCENT_SURFACE : Ui.SURFACE,
                 active ? Ui.PRIMARY : Ui.INK);
         label.setTextSize(16);
         label.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
@@ -99,7 +98,7 @@ final class CategorySettings extends LinearLayout {
 
         if (category != null) {
             ImageButton remove = Ui.iconButton(activity, R.drawable.ic_delete_category,
-                    "删除分类 " + title, Color.TRANSPARENT);
+                    "删除分类 " + title, android.R.color.transparent);
             remove.setEnabled(!busy);
             remove.setAlpha(busy ? 0.55f : 1f);
             remove.setOnClickListener(view -> confirmDeletion(category));
@@ -157,7 +156,7 @@ final class CategorySettings extends LinearLayout {
                 .setPositiveButton("删除", (ignored, which) -> deleteCategory.accept(category))
                 .create();
         showDialog(prompt);
-        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(Ui.RED);
+        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(activity.getColor(Ui.RED));
     }
 
     private void showDialog(AlertDialog prompt) {

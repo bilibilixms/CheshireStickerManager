@@ -49,8 +49,8 @@ final class CategoryTabs extends HorizontalScrollView {
         buttons.forEach((id, button) -> {
             boolean active = Objects.equals(id, selected);
             button.setSelected(active);
-            button.setTextColor(active ? Ui.WHITE : Ui.MUTED);
-            button.setBackground(Ui.pressable(getContext(), active ? Ui.PRIMARY : Ui.WHITE, 24));
+            button.setTextColor(getContext().getColor(active ? Ui.ON_PRIMARY : Ui.MUTED));
+            button.setBackground(Ui.pressable(getContext(), active ? Ui.PRIMARY : Ui.SURFACE, 24));
         });
         pendingReveal = buttons.get(selected);
         if (pendingReveal != null) {
@@ -74,7 +74,7 @@ final class CategoryTabs extends HorizontalScrollView {
     }
 
     private void addTab(String id, String title) {
-        Button button = Ui.button(getContext(), title, Ui.WHITE, Ui.MUTED);
+        Button button = Ui.button(getContext(), title, Ui.SURFACE, Ui.MUTED);
         button.setSingleLine(true);
         button.setEllipsize(TextUtils.TruncateAt.END);
         button.setMaxWidth(dp(160));

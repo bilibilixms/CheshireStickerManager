@@ -126,7 +126,7 @@ final class StickerAdapter extends ListAdapter<Sticker, StickerAdapter.Tile> {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             outer.setMargins(Ui.dp(context, 5), Ui.dp(context, 5), Ui.dp(context, 5), Ui.dp(context, 7));
             card.setLayoutParams(outer);
-            card.setBackground(Ui.pressable(context, Ui.WHITE, 18));
+            card.setBackground(Ui.pressable(context, Ui.SURFACE, 18));
             card.setFocusable(true);
             card.setPadding(Ui.dp(context, 6), Ui.dp(context, 6), Ui.dp(context, 6), Ui.dp(context, 1));
 

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ui_page">#171425</color>
+    <color name="ui_surface">#242037</color>
+    <color name="ui_ink">#F1ECFF</color>
+    <color name="ui_muted">#C4BBD9</color>
+    <color name="ui_primary">#C5B9FF</color>
+    <color name="ui_on_primary">#211644</color>
+    <color name="ui_accent_surface">#393054</color>
+    <color name="ui_border">#49415F</color>
+    <color name="ui_red">#FF9EB2</color>
+    <color name="ui_ripple">#33C5B9FF</color>
+    <color name="ui_drawer_scrim">#990D0B14</color>
+    <color name="ui_stack_shadow">#332A50</color>
+</resources>
