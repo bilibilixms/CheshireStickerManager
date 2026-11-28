@@ -1,5 +1,6 @@
 package com.bilibilixms.stickermanager;
 
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -31,7 +32,6 @@ import android.widget.Toast;
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.PickVisualMediaRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.graphics.Insets;
 import androidx.core.view.GravityCompat;
@@ -46,8 +46,10 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.bilibilixms.stickermanager.NavigationDrawer.Destination;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -68,12 +70,15 @@ public final class MainActivity extends ComponentActivity {
     private LinearLayout settingsPage;
     private ProjectInfo infoPage;
     private TextView destinationTitle;
+    private final Set<String> selectedStickers = new LinkedHashSet<>();
     private Destination destination = Destination.HOME;
     private final OnBackPressedCallback pageBack = new OnBackPressedCallback(false) {
         @Override
         public void handleOnBackPressed() {
             if (drawer.isDrawerVisible(sidebar)) {
                 drawer.closeDrawer(sidebar);
+            } else if (!selectedStickers.isEmpty()) {
+                clearSelection();
             } else {
                 showDestination(destination == Destination.INFO ? Destination.SETTINGS : Destination.HOME);
             }
@@ -81,6 +86,7 @@ public final class MainActivity extends ComponentActivity {
     };
     private String restoredDetail;
     private Dialog detail;
+    private AlertDialog selectionDialog;
     private String detailDigest;
 
     private Button importButton;
@@ -97,6 +103,10 @@ public final class MainActivity extends ComponentActivity {
     private TextView emptyTitle;
     private TextView emptyMessage;
     private Button emptyAction;
+    private LinearLayout selectionBar;
+    private TextView selectionCount;
+    private Button moveSelected;
+    private Button removeSelected;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -117,9 +127,8 @@ public final class MainActivity extends ComponentActivity {
         ViewModelProvider viewModels = new ViewModelProvider(this);
         model = viewModels.get(LibraryViewModel.class);
         themeTransition = viewModels.get(ThemeTransition.class);
-        ActivityResultLauncher<PickVisualMediaRequest> picker = registerForActivityResult(
-                new ActivityResultContracts.PickMultipleVisualMedia(LibraryStore.MAX_IMPORT_COUNT),
-                model::importImages);
+        ActivityResultLauncher<String[]> picker = registerForActivityResult(
+                new ActivityResultContracts.OpenMultipleDocuments(), model::importImages);
         if (saved != null) {
             filter = saved.getString("category");
             restoredDetail = saved.getString("detail");
@@ -127,12 +136,9 @@ public final class MainActivity extends ComponentActivity {
                     : Destination.HOME.name();
             destination = Destination.valueOf(saved.getString("page", previousPage));
         }
-        PickVisualMediaRequest imagesOnly = new PickVisualMediaRequest.Builder()
-                .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE)
-                .build();
         createLibrary(() -> {
             try {
-                picker.launch(imagesOnly);
+                picker.launch(new String[] { "image/*" });
             } catch (ActivityNotFoundException error) {
                 Toast.makeText(this, "当前设备没有可用的图片选择器。", Toast.LENGTH_LONG).show();
             }
@@ -141,8 +147,20 @@ public final class MainActivity extends ComponentActivity {
         if (saved != null) {
             search.setText(saved.getString("query", ""));
             search.setSelection(search.length());
+            ArrayList<String> selection = saved.getStringArrayList("selection");
+            if (destination == Destination.HOME && selection != null) {
+                selectedStickers.addAll(selection);
+                updateSelection();
+            }
         }
-        model.state().observe(this, this::showState);
+        model.state().observe(this, state -> {
+            showState(state);
+            int duplicates = model.takeDuplicateCount();
+            if (duplicates > 0) {
+                Toast.makeText(this, "导入图片中存在重复图片，已跳过 " + duplicates + " 张。",
+                        Toast.LENGTH_LONG).show();
+            }
+        });
         if (saved == null) {
             importSharedImages(getIntent());
         }
@@ -176,12 +194,16 @@ public final class MainActivity extends ComponentActivity {
         out.putString("page", destination.name());
         out.putString("query", search.getText().toString());
         out.putString("detail", detailDigest == null ? restoredDetail : detailDigest);
+        out.putStringArrayList("selection", new ArrayList<>(selectedStickers));
     }
 
     @Override
     protected void onDestroy() {
         if (detail != null) {
             detail.dismiss();
+        }
+        if (selectionDialog != null) {
+            selectionDialog.dismiss();
         }
         categorySettings.dismissDialog();
         grid.setAdapter(null);
@@ -216,9 +238,12 @@ public final class MainActivity extends ComponentActivity {
         heading.setGravity(Gravity.CENTER_VERTICAL);
         page.addView(heading, pageRow(20, 16, 0));
 
-        ImageButton avatar = Ui.iconButton(this, R.drawable.ic_cheshire_avatar,
+        ImageButton avatar = Ui.iconButton(this, R.mipmap.ic_launcher,
                 "打开导航侧边栏", Ui.ACCENT_SURFACE);
-        avatar.setBackground(Ui.pressable(this, Ui.ACCENT_SURFACE, 24));
+        avatar.setBackground(Ui.surface(this, Ui.ACCENT_SURFACE, 24));
+        avatar.setForeground(Ui.pressable(this, android.R.color.transparent, 24));
+        avatar.setScaleType(ImageButton.ScaleType.CENTER_CROP);
+        avatar.setClipToOutline(true);
         avatar.setOnClickListener(view -> {
             WindowCompat.getInsetsController(getWindow(), search).hide(WindowInsetsCompat.Type.ime());
             search.clearFocus();
@@ -253,6 +278,7 @@ public final class MainActivity extends ComponentActivity {
         categoryTabs = new CategoryTabs(this, this::selectCategory);
         libraryPage.addView(categoryTabs, pageRow(0, 0, 8));
         createContent(libraryPage, startImport);
+        createSelectionBar(libraryPage);
         screens.addView(libraryPage, new FrameLayout.LayoutParams(MATCH, MATCH));
         categorySettings = new CategorySettings(this, this::selectCategory,
                 model::addCategory, model::deleteCategory);
@@ -283,7 +309,7 @@ public final class MainActivity extends ComponentActivity {
         search.setTextSize(15);
         search.setTextColor(getColor(Ui.INK));
         search.setHintTextColor(getColor(Ui.MUTED));
-        search.setHint("搜索文件名或图片文字");
+        search.setHint("搜索文件名、图片文字或 #标签");
         search.setBackground(null);
         search.setPadding(dp(10), dp(5), dp(5), dp(5));
         search.setMinHeight(dp(48));
@@ -311,6 +337,7 @@ public final class MainActivity extends ComponentActivity {
             @Override
             public void onTextChanged(CharSequence text, int start, int before, int count) {
                 clearSearch.setVisibility(text.length() == 0 ? View.GONE : View.VISIBLE);
+                clearSelection();
                 grid.scrollToPosition(0);
                 showStickers();
             }
@@ -359,6 +386,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void selectCategory(String id) {
+        clearSelection();
         filter = id;
         showDestination(Destination.HOME);
         grid.scrollToPosition(0);
@@ -372,7 +400,10 @@ public final class MainActivity extends ComponentActivity {
         }
         destination = target;
         boolean home = target == Destination.HOME;
-        pageBack.setEnabled(!home);
+        if (!home) {
+            clearSelection();
+        }
+        updateSelection();
         destinationTitle.setText(home ? getText(R.string.app_name) : target.title);
         count.setVisibility(home ? View.VISIBLE : View.GONE);
         importButton.setVisibility(home ? View.VISIBLE : View.GONE);
@@ -407,7 +438,7 @@ public final class MainActivity extends ComponentActivity {
         int screenWidth = getResources().getConfiguration().screenWidthDp;
         int columns = screenWidth >= 840 ? 4 : screenWidth >= 560 ? 3 : 2;
         grid.setLayoutManager(new GridLayoutManager(this, columns));
-        adapter = new StickerAdapter(images, this::openSticker);
+        adapter = new StickerAdapter(images, this::clickSticker, this::toggleSelection);
         adapter.setStateRestorationPolicy(RecyclerView.Adapter.StateRestorationPolicy.PREVENT_WHEN_EMPTY);
         grid.setAdapter(adapter);
         content.addView(grid, new FrameLayout.LayoutParams(MATCH, MATCH));
@@ -429,11 +460,117 @@ public final class MainActivity extends ComponentActivity {
         emptyMessage = Ui.text(this, "", 15, Ui.MUTED, false);
         emptyMessage.setGravity(Gravity.CENTER);
         card.addView(emptyMessage, pageRow(0, 7, 0));
-        emptyAction = Ui.button(this, "从相册导入", Ui.PRIMARY, Ui.ON_PRIMARY);
+        emptyAction = Ui.button(this, "选择图片", Ui.PRIMARY, Ui.ON_PRIMARY);
         emptyAction.setOnClickListener(view -> startImport.run());
         LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(WRAP, WRAP);
         action.topMargin = dp(16);
         card.addView(emptyAction, action);
+    }
+
+    private void createSelectionBar(LinearLayout page) {
+        selectionBar = new LinearLayout(this);
+        selectionBar.setGravity(Gravity.CENTER_VERTICAL);
+        selectionBar.setBackground(Ui.surface(this, Ui.ACCENT_SURFACE, 14));
+        selectionBar.setPaddingRelative(dp(8), dp(3), dp(3), dp(3));
+        page.addView(selectionBar, pageRow(15, 5, 8));
+
+        selectionCount = Ui.text(this, "", 13, Ui.INK, true);
+        selectionCount.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        selectionBar.addView(selectionCount, new LinearLayout.LayoutParams(0, WRAP, 1));
+        moveSelected = addSelectionAction("改分类", Ui.PRIMARY, this::chooseSelectionCategory);
+        removeSelected = addSelectionAction("移除", Ui.RED, this::confirmSelectionRemoval);
+        addSelectionAction("取消", Ui.INK, this::clearSelection);
+    }
+
+    private Button addSelectionAction(String title, int color, Runnable action) {
+        Button button = Ui.button(this, title, Ui.ACCENT_SURFACE, color);
+        button.setPadding(dp(8), dp(4), dp(8), dp(4));
+        button.setOnClickListener(view -> action.run());
+        selectionBar.addView(button, new LinearLayout.LayoutParams(WRAP, WRAP));
+        return button;
+    }
+
+    private void clickSticker(Sticker sticker) {
+        if (selectedStickers.isEmpty()) {
+            openSticker(sticker);
+        } else {
+            toggleSelection(sticker);
+        }
+    }
+
+    private void toggleSelection(Sticker sticker) {
+        if (!selectedStickers.add(sticker.digest)) {
+            selectedStickers.remove(sticker.digest);
+        }
+        updateSelection();
+    }
+
+    private void clearSelection() {
+        if (!selectedStickers.isEmpty()) {
+            selectedStickers.clear();
+            updateSelection();
+        }
+    }
+
+    private void updateSelection() {
+        adapter.select(selectedStickers);
+        boolean selecting = !selectedStickers.isEmpty();
+        selectionBar.setVisibility(selecting ? View.VISIBLE : View.GONE);
+        selectionCount.setText("已选 " + selectedStickers.size() + " 张");
+        moveSelected.setEnabled(!current.busy);
+        removeSelected.setEnabled(!current.busy);
+        pageBack.setEnabled(selecting || destination != Destination.HOME);
+    }
+
+    private List<Sticker> selectedEntries() {
+        List<Sticker> entries = new ArrayList<>();
+        for (Sticker sticker : current.stickers) {
+            if (selectedStickers.contains(sticker.digest)) {
+                entries.add(sticker);
+            }
+        }
+        return entries;
+    }
+
+    private void chooseSelectionCategory() {
+        List<Sticker> entries = selectedEntries();
+        if (entries.isEmpty()) {
+            return;
+        }
+        List<LibraryCategory> choices = new ArrayList<>(current.categories);
+        choices.add(0, LibraryCategory.UNASSIGNED);
+        String[] titles = choices.stream().map(category -> category.title).toArray(String[]::new);
+        showSelectionDialog(new AlertDialog.Builder(this)
+                .setTitle("修改 " + entries.size() + " 张表情的分类")
+                .setItems(titles, (ignored, index) -> {
+                    clearSelection();
+                    model.setCategory(entries, choices.get(index));
+                })
+                .setNegativeButton("取消", null)
+                .create());
+    }
+
+    private void confirmSelectionRemoval() {
+        List<Sticker> entries = selectedEntries();
+        if (entries.isEmpty()) {
+            return;
+        }
+        showSelectionDialog(new AlertDialog.Builder(this)
+                .setTitle("移除选中的 " + entries.size() + " 张表情？")
+                .setMessage("将从表情包库移除所选图片，相册里的原图会保留。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("移除", (ignored, which) -> {
+                    clearSelection();
+                    model.delete(entries);
+                })
+                .create());
+        selectionDialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(getColor(Ui.RED));
+    }
+
+    private void showSelectionDialog(AlertDialog dialog) {
+        selectionDialog = dialog;
+        dialog.setOnDismissListener(ignored -> selectionDialog = null);
+        dialog.show();
     }
 
     private void showState(LibraryViewModel.State state) {
@@ -441,11 +578,17 @@ public final class MainActivity extends ComponentActivity {
         current = state;
         importButton.setEnabled(!state.busy);
         importButton.setAlpha(state.busy ? 0.58f : 1f);
+        if (changed && !selectedStickers.isEmpty()) {
+            Set<String> available = new LinkedHashSet<>();
+            state.stickers.forEach(sticker -> available.add(sticker.digest));
+            selectedStickers.retainAll(available);
+        }
+        updateSelection();
         updateCategoryView();
         updateStatusVisibility();
         progress.setVisibility(state.total > 0 ? View.VISIBLE : View.GONE);
         if (state.total > 0) {
-            status.setText("正在导入并识别 " + state.processed + " / " + state.total + " 张");
+            status.setText("正在导入并识别文字 " + state.processed + " / " + state.total + " 张");
             progress.setMax(state.total);
             progress.setProgress(state.processed);
         } else {
@@ -475,11 +618,13 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void updateCategoryView() {
-        String title = null;
-        for (LibraryCategory category : current.categories) {
-            if (category.id.equals(filter)) {
-                title = category.title;
-                break;
+        String title = CategoryTabs.shortcutTitle(filter);
+        if (title == null) {
+            for (LibraryCategory category : current.categories) {
+                if (category.id.equals(filter)) {
+                    title = category.title;
+                    break;
+                }
             }
         }
         if (title == null && !current.busy) {
@@ -491,12 +636,15 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void showStickers() {
-        String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+        StickerSearch query = new StickerSearch(search.getText());
         List<Sticker> visible = new ArrayList<>();
         for (Sticker sticker : current.stickers) {
-            if ((filter == null || filter.equals(sticker.category.id)) && sticker.matches(query)) {
+            if (matchesFilter(sticker) && query.matches(sticker)) {
                 visible.add(sticker);
             }
+        }
+        if (CategoryTabs.RECENT.equals(filter)) {
+            visible.sort(Comparator.comparingLong((Sticker sticker) -> sticker.sharedAt).reversed());
         }
         adapter.submitList(visible);
         grid.setVisibility(visible.isEmpty() ? View.GONE : View.VISIBLE);
@@ -506,19 +654,35 @@ public final class MainActivity extends ComponentActivity {
         }
 
         empty.setVisibility(View.VISIBLE);
-        boolean newLibrary = current.stickers.isEmpty();
+        boolean newLibrary = current.stickers.isEmpty() && filter == null && query.isEmpty();
         stack.setVisibility(newLibrary ? View.VISIBLE : View.GONE);
         emptyAction.setVisibility(newLibrary ? View.VISIBLE : View.GONE);
         if (newLibrary) {
             emptyTitle.setText("表情包库还是空的");
-            emptyMessage.setText("从相册导入图片，自动识别并分类。");
+            emptyMessage.setText("导入图片后，可以搜索其中的文字。");
         } else if (!query.isEmpty()) {
             emptyTitle.setText("没有找到匹配的表情包");
             emptyMessage.setText("试试其他关键词，或切换到「全部」。");
+        } else if (CategoryTabs.FAVORITES.equals(filter)) {
+            emptyTitle.setText("还没有收藏的表情");
+            emptyMessage.setText("打开表情详情，点「收藏」。");
+        } else if (CategoryTabs.RECENT.equals(filter)) {
+            emptyTitle.setText("还没有分享记录");
+            emptyMessage.setText("从表情详情发起分享后，图片会出现在这里。");
         } else {
             emptyTitle.setText("这个分类还没有图片");
             emptyMessage.setText("可以在表情包详情里修改分类。");
         }
+    }
+
+    private boolean matchesFilter(Sticker sticker) {
+        if (CategoryTabs.FAVORITES.equals(filter)) {
+            return sticker.favorite;
+        }
+        if (CategoryTabs.RECENT.equals(filter)) {
+            return sticker.sharedAt > 0;
+        }
+        return filter == null || filter.equals(sticker.category.id);
     }
 
     private void openSticker(Sticker sticker) {
@@ -526,9 +690,8 @@ public final class MainActivity extends ComponentActivity {
             return;
         }
         detailDigest = sticker.digest;
-        detail = new StickerDetail(this, sticker, current.categories,
-                category -> model.setCategory(sticker, category),
-                () -> model.delete(sticker), !current.busy).show(images, () -> {
+        detail = new StickerDetail(this, sticker, current.categories, model, !current.busy)
+                .show(images, () -> {
                     detail = null;
                     detailDigest = null;
                 });

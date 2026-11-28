@@ -13,9 +13,7 @@ import androidx.core.content.FileProvider;
 import androidx.core.content.IntentCompat;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 
 final class StickerSharing {
     enum Target {
@@ -44,9 +42,7 @@ final class StickerSharing {
     }
 
     static List<Uri> sharedImages(Intent intent) {
-        // Keep one extra image so the import result can report when a batch is over the limit.
-        int limit = LibraryStore.MAX_IMPORT_COUNT + 1;
-        Set<Uri> images = new LinkedHashSet<>();
+        List<Uri> images = new ArrayList<>();
         try {
             if (Intent.ACTION_SEND.equals(intent.getAction())) {
                 addContentUri(images, IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri.class));
@@ -55,9 +51,6 @@ final class StickerSharing {
                 if (streams != null) {
                     for (Object stream : streams) {
                         addContentUri(images, stream);
-                        if (images.size() == limit) {
-                            break;
-                        }
                     }
                 }
             }
@@ -66,14 +59,14 @@ final class StickerSharing {
         }
         ClipData clip = intent.getClipData();
         if (images.isEmpty() && clip != null) {
-            for (int index = 0; index < clip.getItemCount() && images.size() < limit; index++) {
+            for (int index = 0; index < clip.getItemCount(); index++) {
                 addContentUri(images, clip.getItemAt(index).getUri());
             }
         }
-        return new ArrayList<>(images);
+        return images;
     }
 
-    private static void addContentUri(Set<Uri> images, Object value) {
+    private static void addContentUri(List<Uri> images, Object value) {
         if (value instanceof Uri) {
             Uri uri = (Uri) value;
             if (ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
@@ -82,10 +75,10 @@ final class StickerSharing {
         }
     }
 
-    static void send(Activity activity, Sticker sticker, Target target) {
+    static boolean send(Activity activity, Sticker sticker, Target target) {
         if (!sticker.file.isFile()) {
             Toast.makeText(activity, "图片已不存在，请重新导入。", Toast.LENGTH_SHORT).show();
-            return;
+            return false;
         }
 
         Uri uri = FileProvider.getUriForFile(activity, activity.getPackageName() + ".stickers",
@@ -99,7 +92,7 @@ final class StickerSharing {
         if (target != null) {
             Intent direct = new Intent(send).setPackage(target.packageName);
             if (launchTarget(activity, direct) || launchTarget(activity, direct.setType("image/*"))) {
-                return;
+                return true;
             }
             Toast.makeText(activity, target.title + " 无法直接接收这张图片，请在分享面板选择应用。",
                     Toast.LENGTH_LONG).show();
@@ -107,8 +100,10 @@ final class StickerSharing {
 
         try {
             activity.startActivity(Intent.createChooser(send, "分享表情包"));
+            return true;
         } catch (ActivityNotFoundException | SecurityException error) {
             Toast.makeText(activity, "当前设备没有可用的图片分享应用。", Toast.LENGTH_LONG).show();
+            return false;
         }
     }
 

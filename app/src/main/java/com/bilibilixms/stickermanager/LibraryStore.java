@@ -20,16 +20,20 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 final class LibraryStore extends SQLiteOpenHelper {
-    static final int MAX_IMPORT_COUNT = 50;
+    static final int MAX_IMPORT_COUNT = 1000;
     private static final long MAX_IMAGE_BYTES = 40L * 1024 * 1024;
     private static final String TABLE = "stickers";
     private static final String CATEGORIES = "categories";
+    private static final String TAGS = "sticker_tags";
+    private static final String LEGACY_CATEGORY_IDS = "('ANIMATED','ANIMAL','PEOPLE','ILLUSTRATION','CAPTION','OTHER')";
     private static final char[] HEX = "0123456789abcdef".toCharArray();
     private final ContentResolver resolver;
     private final File originals;
@@ -38,10 +42,15 @@ final class LibraryStore extends SQLiteOpenHelper {
     enum ImportResult { SAVED, DUPLICATE, PARTIAL_RECOGNITION }
 
     LibraryStore(Context context) {
-        super(context, "library.db", null, 2);
+        super(context, "library.db", null, 4);
         resolver = context.getContentResolver();
         originals = new File(context.getFilesDir(), "stickers");
         incoming = new File(context.getFilesDir(), "importing");
+    }
+
+    @Override
+    public void onConfigure(SQLiteDatabase db) {
+        db.setForeignKeyConstraintsEnabled(true);
     }
 
     @Override
@@ -51,22 +60,60 @@ final class LibraryStore extends SQLiteOpenHelper {
                 + "mime TEXT NOT NULL, category TEXT NOT NULL, recognized_text TEXT NOT NULL, "
                 + "animated INTEGER NOT NULL, imported_at INTEGER NOT NULL)");
         createCategories(db);
+        insertCategory(db, LibraryCategory.OTHER.id, LibraryCategory.OTHER.title);
+        createStickerMetadata(db);
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (oldVersion == 1 && newVersion == 2) {
-            createCategories(db);
-            return;
+        if (newVersion != 4 || oldVersion < 1) {
+            throw new IllegalStateException("Missing library database migration");
         }
-        throw new IllegalStateException("Missing library database migration");
+        if (oldVersion == 1) {
+            createCategories(db);
+        }
+        if (oldVersion < 3) {
+            createStickerMetadata(db);
+        }
+        migrateDefaultCategories(db);
+    }
+
+    private void createStickerMetadata(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE stickers ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0");
+        db.execSQL("ALTER TABLE stickers ADD COLUMN shared_at INTEGER NOT NULL DEFAULT 0");
+        db.execSQL("CREATE TABLE sticker_tags (digest TEXT NOT NULL REFERENCES stickers(digest) "
+                + "ON DELETE CASCADE, title TEXT NOT NULL, title_key TEXT NOT NULL, "
+                + "PRIMARY KEY (digest, title_key))");
     }
 
     private void createCategories(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE categories (id TEXT PRIMARY KEY NOT NULL, "
                 + "title TEXT NOT NULL, title_key TEXT NOT NULL UNIQUE)");
-        for (Category category : Category.values()) {
-            insertCategory(db, category.name(), category.title);
+    }
+
+    private void migrateDefaultCategories(SQLiteDatabase db) {
+        String otherId = findOtherCategoryId(db);
+        if (otherId == null) {
+            otherId = LibraryCategory.OTHER.id;
+            ContentValues title = new ContentValues();
+            title.put("title", LibraryCategory.OTHER.title);
+            title.put("title_key", LibraryCategory.titleKey(LibraryCategory.OTHER.title));
+            if (db.update(CATEGORIES, title, "id = ?", new String[] { otherId }) == 0) {
+                insertCategory(db, otherId, LibraryCategory.OTHER.title);
+            }
+        }
+
+        ContentValues assignment = new ContentValues();
+        assignment.put("category", otherId);
+        String[] keepOther = { otherId };
+        db.update(TABLE, assignment, "category IN " + LEGACY_CATEGORY_IDS + " AND category != ?", keepOther);
+        db.delete(CATEGORIES, "id IN " + LEGACY_CATEGORY_IDS + " AND id != ?", keepOther);
+    }
+
+    private String findOtherCategoryId(SQLiteDatabase db) {
+        try (Cursor row = db.query(CATEGORIES, new String[] { "id" }, "title_key = ?",
+                new String[] { LibraryCategory.titleKey(LibraryCategory.OTHER.title) }, null, null, null)) {
+            return row.moveToFirst() ? row.getString(0) : null;
         }
     }
 
@@ -94,16 +141,27 @@ final class LibraryStore extends SQLiteOpenHelper {
 
     List<Sticker> listAll() {
         List<Sticker> entries = new ArrayList<>();
-        try (Cursor rows = getReadableDatabase().rawQuery(
-                "SELECT s.digest, s.filename, s.name, s.mime, c.id, c.title, s.recognized_text, s.animated "
+        SQLiteDatabase db = getReadableDatabase();
+        Map<String, List<String>> tags = new HashMap<>();
+        try (Cursor rows = db.query(TAGS, new String[] { "digest", "title" },
+                null, null, null, null, "rowid")) {
+            while (rows.moveToNext()) {
+                tags.computeIfAbsent(rows.getString(0), ignored -> new ArrayList<>()).add(rows.getString(1));
+            }
+        }
+        try (Cursor rows = db.rawQuery(
+                "SELECT s.digest, s.filename, s.name, s.mime, c.id, c.title, s.recognized_text, "
+                + "s.animated, s.favorite, s.shared_at "
                 + "FROM stickers s LEFT JOIN categories c ON s.category = c.id "
                 + "ORDER BY s.imported_at DESC, s.rowid DESC", null)) {
             while (rows.moveToNext()) {
                 LibraryCategory category = rows.isNull(4) ? LibraryCategory.UNASSIGNED
                         : new LibraryCategory(rows.getString(4), rows.getString(5));
-                entries.add(new Sticker(rows.getString(0), new File(originals, rows.getString(1)),
+                String digest = rows.getString(0);
+                entries.add(new Sticker(digest, new File(originals, rows.getString(1)),
                         rows.getString(2), rows.getString(3), category,
-                        rows.getString(6), rows.getInt(7) != 0));
+                        rows.getString(6), rows.getInt(7) != 0, rows.getInt(8) != 0, rows.getLong(9),
+                        tags.getOrDefault(digest, Collections.emptyList())));
             }
         }
         return entries;
@@ -111,8 +169,9 @@ final class LibraryStore extends SQLiteOpenHelper {
 
     List<LibraryCategory> listCategories() {
         List<LibraryCategory> categories = new ArrayList<>();
-        try (Cursor rows = getReadableDatabase().query(CATEGORIES, new String[] { "id", "title" },
-                null, null, null, null, "rowid")) {
+        try (Cursor rows = getReadableDatabase().rawQuery("SELECT id, title FROM " + CATEGORIES
+                + " ORDER BY CASE WHEN title_key = ? THEN 0 ELSE 1 END, rowid",
+                new String[] { LibraryCategory.titleKey(LibraryCategory.OTHER.title) })) {
             while (rows.moveToNext()) {
                 categories.add(new LibraryCategory(rows.getString(0), rows.getString(1)));
             }
@@ -146,7 +205,7 @@ final class LibraryStore extends SQLiteOpenHelper {
         }
     }
 
-    ImportResult importImage(Uri uri, StickerClassifier classifier) throws IOException, InterruptedException {
+    ImportResult importImage(Uri uri, StickerTextRecognizer recognizer) throws IOException, InterruptedException {
         ensureDirectory(originals);
         ensureDirectory(incoming);
         File temporary = File.createTempFile("import-", ".part", incoming);
@@ -158,42 +217,89 @@ final class LibraryStore extends SQLiteOpenHelper {
 
             StickerImages.Scan scan = StickerImages.forRecognition(temporary);
             String extension = extensionFor(scan.mimeType);
-            StickerClassifier.Result result = classifier == null
-                    ? new StickerClassifier.Result(
-                            StickerClassifier.chooseCategory(scan.animated, Category.OTHER, ""), "", true)
-                    : classifier.classify(scan);
+            String text = recognizer == null ? null : recognizer.recognize(scan.bitmap);
 
             File image = new File(originals, digest + "." + extension);
             String name = displayName(uri, "表情包-" + digest.substring(0, 8) + "." + extension);
-            save(temporary, image, digest, name, scan, result);
-            return result.incomplete ? ImportResult.PARTIAL_RECOGNITION : ImportResult.SAVED;
+            save(temporary, image, digest, name, scan, text == null ? "" : text);
+            return text == null ? ImportResult.PARTIAL_RECOGNITION : ImportResult.SAVED;
         } finally {
             removeFile(temporary);
         }
     }
 
-    void setCategory(Sticker sticker, LibraryCategory category) {
+    void setCategory(List<Sticker> stickers, LibraryCategory category) {
         ContentValues changes = new ContentValues();
         SQLiteDatabase db = getWritableDatabase();
         changes.put("category", availableCategory(db, category.id));
-        db.update(TABLE, changes, "digest = ?", new String[] { sticker.digest });
+        db.beginTransaction();
+        try {
+            for (Sticker sticker : stickers) {
+                db.update(TABLE, changes, "digest = ?", new String[] { sticker.digest });
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
     }
 
-    void delete(Sticker sticker) {
-        getWritableDatabase().delete(TABLE, "digest = ?", new String[] { sticker.digest });
-        removeFile(sticker.file);
+    void delete(List<Sticker> stickers) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (Sticker sticker : stickers) {
+                db.delete(TABLE, "digest = ?", new String[] { sticker.digest });
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        for (Sticker sticker : stickers) {
+            removeFile(sticker.file);
+        }
+    }
+
+    void setFavorite(Sticker sticker, boolean favorite) {
+        ContentValues changes = new ContentValues();
+        changes.put("favorite", favorite ? 1 : 0);
+        getWritableDatabase().update(TABLE, changes, "digest = ?", new String[] { sticker.digest });
+    }
+
+    void recordShare(Sticker sticker, long sharedAt) {
+        ContentValues changes = new ContentValues();
+        changes.put("shared_at", sharedAt);
+        getWritableDatabase().update(TABLE, changes, "digest = ?", new String[] { sticker.digest });
+    }
+
+    void setTags(Sticker sticker, List<String> tags) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete(TAGS, "digest = ?", new String[] { sticker.digest });
+            ContentValues row = new ContentValues();
+            row.put("digest", sticker.digest);
+            for (String tag : tags) {
+                row.put("title", tag);
+                row.put("title_key", StickerSearch.tagKey(tag));
+                db.insertOrThrow(TAGS, null, row);
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
     }
 
     private void save(File temporary, File image, String digest, String name, StickerImages.Scan scan,
-            StickerClassifier.Result result) throws IOException {
+            String recognizedText) throws IOException {
         SQLiteDatabase db = getWritableDatabase();
+        String otherId = findOtherCategoryId(db);
         ContentValues values = new ContentValues();
         values.put("digest", digest);
         values.put("filename", image.getName());
         values.put("name", name);
         values.put("mime", scan.mimeType);
-        values.put("category", availableCategory(db, result.category.name()));
-        values.put("recognized_text", result.text);
+        values.put("category", otherId == null ? LibraryCategory.UNASSIGNED.id : otherId);
+        values.put("recognized_text", recognizedText);
         values.put("animated", scan.animated ? 1 : 0);
         values.put("imported_at", System.currentTimeMillis());
         Files.move(temporary.toPath(), image.toPath(), StandardCopyOption.ATOMIC_MOVE);

@@ -40,7 +40,7 @@ final class ProjectInfo extends ScrollView {
 
         addSection(content, "更新与修复");
         addRow(content, Ui.text(context, "本次更新", 14, Ui.INK, true), 8);
-        addBody(content, "设置页新增夜间模式开关和项目信息。侧边栏可直接打开分类管理。", 4);
+        addBody(content, "导入的表情默认归入「其它」，可手动改分类。支持多选整理、收藏、最近分享和标签搜索。", 4);
         addRow(content, Ui.text(context, "v0.1.0 · 首次发布", 14, Ui.INK, true), 12);
         addBody(content, "支持批量导入、自动去重、离线文字识别、分类管理和图片分享。", 4);
     }

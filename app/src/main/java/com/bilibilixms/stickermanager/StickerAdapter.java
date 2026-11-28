@@ -18,11 +18,16 @@ import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
 
 import java.io.IOException;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
 
 final class StickerAdapter extends ListAdapter<Sticker, StickerAdapter.Tile> {
+    private static final Object SELECTION = new Object();
     private static final DiffUtil.ItemCallback<Sticker> DIFF = new DiffUtil.ItemCallback<Sticker>() {
         @Override
         public boolean areItemsTheSame(@NonNull Sticker oldItem, @NonNull Sticker newItem) {
@@ -33,12 +38,17 @@ final class StickerAdapter extends ListAdapter<Sticker, StickerAdapter.Tile> {
         public boolean areContentsTheSame(@NonNull Sticker oldItem, @NonNull Sticker newItem) {
             return oldItem.category.id.equals(newItem.category.id)
                     && oldItem.name.equals(newItem.name)
-                    && oldItem.recognizedText.equals(newItem.recognizedText);
+                    && oldItem.recognizedText.equals(newItem.recognizedText)
+                    && oldItem.favorite == newItem.favorite
+                    && oldItem.sharedAt == newItem.sharedAt
+                    && oldItem.tags.equals(newItem.tags);
         }
     };
 
     private final ExecutorService images;
     private final Consumer<Sticker> openSticker;
+    private final Consumer<Sticker> longPressSticker;
+    private Set<String> selected = Collections.emptySet();
     private final LruCache<String, Bitmap> cache = new LruCache<String, Bitmap>(16 * 1024 * 1024) {
         @Override
         protected int sizeOf(String key, Bitmap value) {
@@ -46,16 +56,41 @@ final class StickerAdapter extends ListAdapter<Sticker, StickerAdapter.Tile> {
         }
     };
 
-    StickerAdapter(ExecutorService images, Consumer<Sticker> openSticker) {
+    StickerAdapter(ExecutorService images, Consumer<Sticker> openSticker, Consumer<Sticker> longPressSticker) {
         super(DIFF);
         this.images = images;
         this.openSticker = openSticker;
+        this.longPressSticker = longPressSticker;
+    }
+
+    void select(Set<String> digests) {
+        if (selected.equals(digests)) {
+            return;
+        }
+        Set<String> previous = selected;
+        selected = new HashSet<>(digests);
+        List<Sticker> stickers = getCurrentList();
+        for (int position = 0; position < stickers.size(); position++) {
+            String digest = stickers.get(position).digest;
+            if (previous.contains(digest) != selected.contains(digest)) {
+                notifyItemChanged(position, SELECTION);
+            }
+        }
     }
 
     @NonNull
     @Override
     public Tile onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         return new Tile(parent.getContext());
+    }
+
+    @Override
+    public void onBindViewHolder(@NonNull Tile tile, int position, @NonNull List<Object> payloads) {
+        if (!payloads.isEmpty() && payloads.stream().allMatch(payload -> payload == SELECTION)) {
+            tile.select(selected.contains(getItem(position).digest));
+        } else {
+            super.onBindViewHolder(tile, position, payloads);
+        }
     }
 
     @Override
@@ -67,9 +102,15 @@ final class StickerAdapter extends ListAdapter<Sticker, StickerAdapter.Tile> {
         Sticker sticker = getItem(position);
         tile.bound = sticker;
         tile.itemView.setOnClickListener(view -> openSticker.accept(sticker));
-        tile.itemView.setContentDescription(sticker.name + "，" + sticker.category.title);
-        tile.caption.setText(sticker.category.title);
-        tile.motion.setVisibility(sticker.showMotionBadge() ? View.VISIBLE : View.GONE);
+        tile.itemView.setOnLongClickListener(view -> {
+            longPressSticker.accept(sticker);
+            return true;
+        });
+        tile.itemView.setContentDescription(sticker.name + "，" + sticker.category.title
+                + (sticker.favorite ? "，已收藏" : ""));
+        tile.caption.setText((sticker.favorite ? "★ " : "") + sticker.category.title);
+        tile.select(selected.contains(sticker.digest));
+        tile.motion.setVisibility(sticker.animated ? View.VISIBLE : View.GONE);
         tile.placeholder.setText("正在加载…");
         tile.placeholder.setVisibility(View.VISIBLE);
         tile.image.setImageDrawable(null);
@@ -108,6 +149,7 @@ final class StickerAdapter extends ListAdapter<Sticker, StickerAdapter.Tile> {
         }
         tile.bound = null;
         tile.itemView.setOnClickListener(null);
+        tile.itemView.setOnLongClickListener(null);
         tile.image.setImageDrawable(null);
     }
 
@@ -116,6 +158,7 @@ final class StickerAdapter extends ListAdapter<Sticker, StickerAdapter.Tile> {
         final TextView caption;
         final TextView motion;
         final TextView placeholder;
+        final TextView checkmark;
         Sticker bound;
         Future<?> decode;
 
@@ -154,6 +197,15 @@ final class StickerAdapter extends ListAdapter<Sticker, StickerAdapter.Tile> {
             artwork.addView(placeholder, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
+            checkmark = Ui.text(context, "✓", 16, Ui.ON_PRIMARY, true);
+            checkmark.setGravity(Gravity.CENTER);
+            checkmark.setBackground(Ui.surface(context, Ui.PRIMARY, 14));
+            FrameLayout.LayoutParams checkmarkLayout = new FrameLayout.LayoutParams(
+                    Ui.dp(context, 28), Ui.dp(context, 28), Gravity.TOP | Gravity.END);
+            checkmarkLayout.topMargin = Ui.dp(context, 6);
+            checkmarkLayout.setMarginEnd(Ui.dp(context, 6));
+            artwork.addView(checkmark, checkmarkLayout);
+
             LinearLayout footer = new LinearLayout(context);
             footer.setGravity(Gravity.CENTER_VERTICAL);
             footer.setPadding(Ui.dp(context, 7), Ui.dp(context, 5), Ui.dp(context, 7), Ui.dp(context, 5));
@@ -175,6 +227,11 @@ final class StickerAdapter extends ListAdapter<Sticker, StickerAdapter.Tile> {
             image.setImageBitmap(bitmap);
             placeholder.setVisibility(bitmap == null ? View.VISIBLE : View.GONE);
             placeholder.setText("无法预览");
+        }
+
+        void select(boolean selected) {
+            itemView.setSelected(selected);
+            checkmark.setVisibility(selected ? View.VISIBLE : View.GONE);
         }
     }
 }

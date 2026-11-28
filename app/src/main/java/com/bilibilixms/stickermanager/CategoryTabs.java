@@ -14,6 +14,8 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 final class CategoryTabs extends HorizontalScrollView {
+    static final String FAVORITES = "@favorites";
+    static final String RECENT = "@recent";
     private final LinearLayout row;
     private final Map<String, Button> buttons = new LinkedHashMap<>();
     private final Consumer<String> selectCategory;
@@ -41,6 +43,8 @@ final class CategoryTabs extends HorizontalScrollView {
             row.removeAllViews();
             buttons.clear();
             addTab(null, LibraryCategory.ALL_TITLE);
+            addTab(FAVORITES, shortcutTitle(FAVORITES));
+            addTab(RECENT, shortcutTitle(RECENT));
             for (LibraryCategory category : categories) {
                 addTab(category.id, category.title);
             }
@@ -56,6 +60,16 @@ final class CategoryTabs extends HorizontalScrollView {
         if (pendingReveal != null) {
             requestLayout();
         }
+    }
+
+    static String shortcutTitle(String id) {
+        if (FAVORITES.equals(id)) {
+            return "收藏";
+        }
+        if (RECENT.equals(id)) {
+            return "最近分享";
+        }
+        return null;
     }
 
     @Override

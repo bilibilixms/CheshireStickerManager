@@ -7,11 +7,13 @@ import android.graphics.Color;
 import android.graphics.drawable.Animatable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -24,14 +26,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
-import java.util.function.Consumer;
 
 final class StickerDetail {
     private final Activity activity;
     private final Sticker sticker;
     private final List<LibraryCategory> categories;
-    private final Consumer<LibraryCategory> changeCategory;
-    private final Runnable removeSticker;
+    private final LibraryViewModel model;
     private final Dialog dialog;
     private final ImageView image;
     private final ProgressBar loading;
@@ -39,12 +39,11 @@ final class StickerDetail {
     private AlertDialog confirmation;
 
     StickerDetail(Activity activity, Sticker sticker, List<LibraryCategory> categories,
-            Consumer<LibraryCategory> changeCategory, Runnable removeSticker, boolean editable) {
+            LibraryViewModel model, boolean editable) {
         this.activity = activity;
         this.sticker = sticker;
         this.categories = categories;
-        this.changeCategory = changeCategory;
-        this.removeSticker = removeSticker;
+        this.model = model;
         dialog = new Dialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -86,10 +85,13 @@ final class StickerDetail {
         TextView name = text(body, sticker.name, 18, Ui.INK, true, 14);
         name.setAccessibilityHeading(true);
         String category = sticker.category.title;
-        if (sticker.showMotionBadge()) {
+        if (sticker.animated) {
             category += "（动图）";
         }
         text(body, category, 14, Ui.PRIMARY, true, 4);
+        if (!sticker.tags.isEmpty()) {
+            text(body, "#" + String.join("  #", sticker.tags), 14, Ui.PRIMARY, false, 6);
+        }
         if (!sticker.recognizedText.isEmpty()) {
             text(body, "图片文字", 13, Ui.MUTED, true, 12);
             TextView recognized = text(body, sticker.recognizedText, 14, Ui.INK, false, 2);
@@ -98,16 +100,52 @@ final class StickerDetail {
 
         LinearLayout shares = row(body, 16);
         action(shares, "分享到微信", Ui.PRIMARY, Ui.ON_PRIMARY,
-                () -> StickerSharing.send(activity, sticker, StickerSharing.Target.WECHAT));
+                () -> share(StickerSharing.Target.WECHAT));
         action(shares, "分享到 QQ", Ui.ACCENT_SURFACE, Ui.INK,
-                () -> StickerSharing.send(activity, sticker, StickerSharing.Target.QQ));
+                () -> share(StickerSharing.Target.QQ));
 
         LinearLayout management = row(body, 8);
-        action(management, "系统分享", Ui.PAGE, Ui.INK,
-                () -> StickerSharing.send(activity, sticker, null));
+        action(management, "系统分享", Ui.PAGE, Ui.INK, () -> share(null));
         action(management, "修改分类", Ui.PAGE, Ui.INK, this::chooseCategory).setEnabled(editable);
         action(management, "移除", Ui.PAGE, Ui.RED, this::confirmRemoval).setEnabled(editable);
 
+        LinearLayout organization = row(body, 8);
+        action(organization, sticker.favorite ? "取消收藏" : "收藏", Ui.ACCENT_SURFACE, Ui.PRIMARY, () -> {
+            dialog.dismiss();
+            model.toggleFavorite(sticker);
+        }).setEnabled(editable);
+        action(organization, "编辑标签", Ui.PAGE, Ui.INK, this::editTags).setEnabled(editable);
+    }
+
+    private void share(StickerSharing.Target target) {
+        if (StickerSharing.send(activity, sticker, target)) {
+            model.recordShare(sticker);
+        }
+    }
+
+    private void editTags() {
+        EditText input = new EditText(activity);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setMaxLines(4);
+        input.setHint("例如 猫猫，晚安");
+        input.setText(String.join("，", sticker.tags));
+        input.setSelection(input.length());
+        FrameLayout field = new FrameLayout(activity);
+        field.setPadding(Ui.dp(activity, 24), 0, Ui.dp(activity, 24), 0);
+        field.addView(input, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        confirmation = new AlertDialog.Builder(activity)
+                .setTitle("编辑标签")
+                .setMessage("用逗号或换行分隔标签。")
+                .setView(field)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存", (ignored, which) -> {
+                    List<String> tags = StickerSearch.parseTags(input.getText().toString());
+                    dialog.dismiss();
+                    model.setTags(sticker, tags);
+                })
+                .show();
     }
 
     Dialog show(ExecutorService images, Runnable onDismiss) {
@@ -171,7 +209,7 @@ final class StickerDetail {
                     dialog.dismiss();
                     LibraryCategory choice = choices.get(index);
                     if (!sticker.category.id.equals(choice.id)) {
-                        changeCategory.accept(choice);
+                        model.setCategory(sticker, choice);
                     }
                 })
                 .setNegativeButton("取消", null)
@@ -185,7 +223,7 @@ final class StickerDetail {
                 .setNegativeButton("取消", null)
                 .setPositiveButton("移除", (ignored, which) -> {
                     dialog.dismiss();
-                    removeSticker.run();
+                    model.delete(sticker);
                 })
                 .show();
     }

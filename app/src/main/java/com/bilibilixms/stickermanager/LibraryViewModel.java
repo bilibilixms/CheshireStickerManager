@@ -18,13 +18,15 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 public final class LibraryViewModel extends AndroidViewModel {
     private static final ExecutorService STORAGE = Executors.newSingleThreadExecutor();
     private final LibraryStore store;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final MutableLiveData<State> state = new MutableLiveData<>(State.loading());
-    private final ArrayDeque<List<Uri>> pendingImports = new ArrayDeque<>();
+    private final ArrayDeque<Consumer<State>> pendingOperations = new ArrayDeque<>();
+    private int pendingDuplicateCount;
 
     static final class State {
         final List<Sticker> stickers;
@@ -66,7 +68,7 @@ public final class LibraryViewModel extends AndroidViewModel {
                 Log.e("StickerLibrary", "Could not load library", error);
                 initial = State.loading().withStatus(false, 0, 0, "无法读取表情包库，请重新打开应用。");
             }
-            publishResult(initial);
+            publishResult(initial, 0);
         });
     }
 
@@ -74,30 +76,46 @@ public final class LibraryViewModel extends AndroidViewModel {
         return state;
     }
 
+    int takeDuplicateCount() {
+        int count = pendingDuplicateCount;
+        pendingDuplicateCount = 0;
+        return count;
+    }
+
     void importImages(List<Uri> selected) {
         if (selected.isEmpty()) {
             return;
         }
-        pendingImports.addLast(new ArrayList<>(new LinkedHashSet<>(selected)));
-        startNextImport();
+        List<Uri> requested = new ArrayList<>(selected);
+        pendingOperations.addLast(previous -> startImport(requested, previous));
+        startNextOperation();
     }
 
-    private void startNextImport() {
+    private void startNextOperation() {
         State previous = state.getValue();
         if (previous == null || previous.busy) {
             return;
         }
-        List<Uri> selected = pendingImports.pollFirst();
-        if (selected == null) {
-            return;
+        Consumer<State> next = pendingOperations.pollFirst();
+        if (next != null) {
+            next.accept(previous);
         }
+    }
+
+    private void startImport(List<Uri> requested, State previous) {
+        List<Uri> selected = new ArrayList<>(new LinkedHashSet<>(requested));
+        int duplicateUris = requested.size() - selected.size();
         int total = Math.min(selected.size(), LibraryStore.MAX_IMPORT_COUNT);
         state.setValue(previous.withStatus(true, 0, total, ""));
-        STORAGE.execute(() -> importBatch(selected, total, previous));
+        STORAGE.execute(() -> importBatch(selected, total, duplicateUris, previous));
     }
 
     void setCategory(Sticker sticker, LibraryCategory category) {
-        update(() -> store.setCategory(sticker, category), "正在保存分类…", "无法保存分类，请重试。");
+        setCategory(Collections.singletonList(sticker), category);
+    }
+
+    void setCategory(List<Sticker> stickers, LibraryCategory category) {
+        update(() -> store.setCategory(stickers, category), "正在保存分类…", "无法保存分类，请重试。");
     }
 
     void addCategory(String title) {
@@ -109,18 +127,35 @@ public final class LibraryViewModel extends AndroidViewModel {
     }
 
     void delete(Sticker sticker) {
-        update(() -> store.delete(sticker), "正在删除…", "无法删除表情包，请重试。");
+        delete(Collections.singletonList(sticker));
     }
 
-    private void importBatch(List<Uri> selected, int total, State before) {
+    void delete(List<Sticker> stickers) {
+        update(() -> store.delete(stickers), "正在删除…", "无法删除表情包，请重试。");
+    }
+
+    void toggleFavorite(Sticker sticker) {
+        update(() -> store.setFavorite(sticker, !sticker.favorite), "正在保存收藏…", "无法保存收藏，请重试。");
+    }
+
+    void setTags(Sticker sticker, List<String> tags) {
+        update(() -> store.setTags(sticker, tags), "正在保存标签…", "无法保存标签，请重试。");
+    }
+
+    void recordShare(Sticker sticker) {
+        long sharedAt = System.currentTimeMillis();
+        update(() -> store.recordShare(sticker, sharedAt), "正在记录分享…", "无法保存分享记录。");
+    }
+
+    private void importBatch(List<Uri> selected, int total, int duplicateUris, State before) {
         int saved = 0;
         int failed = 0;
-        int duplicates = 0;
+        int duplicates = duplicateUris;
         int incomplete = 0;
-        try (StickerClassifier classifier = openClassifier()) {
+        try (StickerTextRecognizer recognizer = openRecognizer()) {
             for (int index = 0; index < total; index++) {
                 try {
-                    LibraryStore.ImportResult result = store.importImage(selected.get(index), classifier);
+                    LibraryStore.ImportResult result = store.importImage(selected.get(index), recognizer);
                     if (result == LibraryStore.ImportResult.DUPLICATE) {
                         duplicates++;
                     } else {
@@ -152,38 +187,40 @@ public final class LibraryViewModel extends AndroidViewModel {
                     + "（请检查图片格式、文件是否损坏及大小是否超过 40 MB）");
         }
         if (incomplete > 0) {
-            result.append("，").append(incomplete).append(" 张未完整识别，可手动修改分类");
+            result.append("，").append(incomplete).append(" 张文字识别未完成");
         }
         if (selected.size() > total) {
-            result.append("。本次最多选 ").append(total).append(" 张，请分批导入其余图片");
+            result.append("。每批最多导入 ").append(LibraryStore.MAX_IMPORT_COUNT)
+                    .append(" 张，请分批导入其余图片");
         }
-        finishUpdate(before, result.toString());
+        finishUpdate(before, result.toString(), duplicates);
     }
 
-    private static StickerClassifier openClassifier() {
+    private static StickerTextRecognizer openRecognizer() {
         try {
-            return new StickerClassifier();
+            return new StickerTextRecognizer();
         } catch (RuntimeException error) {
-            Log.e("StickerLibrary", "Could not initialize recognizers", error);
+            Log.e("StickerLibrary", "Could not initialize text recognizer", error);
             return null;
         }
     }
 
     private void update(Runnable operation, String busyMessage, String errorMessage) {
-        State previous = state.getValue();
-        if (previous == null || previous.busy) {
-            return;
-        }
+        pendingOperations.addLast(previous -> runUpdate(previous, operation, busyMessage, errorMessage));
+        startNextOperation();
+    }
+
+    private void runUpdate(State previous, Runnable operation, String busyMessage, String errorMessage) {
         state.setValue(previous.withStatus(true, 0, 0, busyMessage));
         STORAGE.execute(() -> {
             try {
                 operation.run();
             } catch (RuntimeException error) {
                 Log.w("StickerLibrary", "Could not update library", error);
-                publishResult(previous.withStatus(false, 0, 0, errorMessage));
+                publishResult(previous.withStatus(false, 0, 0, errorMessage), 0);
                 return;
             }
-            finishUpdate(previous, "");
+            finishUpdate(previous, "", 0);
         });
     }
 
@@ -191,25 +228,27 @@ public final class LibraryViewModel extends AndroidViewModel {
         return new State(store.listAll(), store.listCategories(), false, 0, 0, message);
     }
 
-    private void finishUpdate(State previous, String message) {
+    private void finishUpdate(State previous, String message, int duplicates) {
         try {
-            publishResult(readLibrary(message));
+            publishResult(readLibrary(message), duplicates);
         } catch (RuntimeException error) {
             Log.e("StickerLibrary", "Could not refresh library", error);
-            publishResult(previous.withStatus(false, 0, 0, "无法刷新表情包库，请重新打开应用。"));
+            publishResult(previous.withStatus(false, 0, 0, "无法刷新表情包库，请重新打开应用。"),
+                    duplicates);
         }
     }
 
-    private void publishResult(State result) {
+    private void publishResult(State result, int duplicates) {
         main.post(() -> {
+            pendingDuplicateCount += duplicates;
             state.setValue(result);
-            startNextImport();
+            startNextOperation();
         });
     }
 
     @Override
     protected void onCleared() {
-        pendingImports.clear();
+        pendingOperations.clear();
         STORAGE.execute(store::close);
     }
 }
