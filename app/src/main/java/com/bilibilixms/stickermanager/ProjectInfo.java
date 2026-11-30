@@ -50,8 +50,10 @@ final class ProjectInfo extends ScrollView {
         Linkify.addLinks(feedback, Pattern.compile(Pattern.quote(FEEDBACK_EMAIL)), "mailto:");
 
         addSection(content, "更新与修复");
-        addRow(content, Ui.text(context, "本次更新", 14, Ui.INK, true), 8);
-        addBody(content, "导入的表情默认归入「其它」，可手动改分类。支持多选整理、收藏、最近分享和标签搜索。", 4);
+        addRow(content, Ui.text(context, "v0.22 · 本次更新", 14, Ui.INK, true), 8);
+        addBody(content, "DeepSeek 自动整理可识别角色并补充标签。导入时可填写本批提示词，并用已有分类的样图核对。API Key 由用户填写并在本机加密保存。", 4);
+        addBody(content, "支持将所选表情或整个表情库导出为 ZIP。动图可以按原文件分享，也可以保存原动图。", 6);
+        addBody(content, "支持从系统照片或文件目录导入，多选整理、收藏、最近分享和标签搜索。新增夜间模式、使用许可及反馈入口。", 6);
         addRow(content, Ui.text(context, "v0.1.0 · 首次发布", 14, Ui.INK, true), 12);
         addBody(content, "支持批量导入、自动去重、离线文字识别、分类管理和图片分享。", 4);
     }

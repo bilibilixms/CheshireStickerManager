@@ -205,7 +205,8 @@ final class LibraryStore extends SQLiteOpenHelper {
         }
     }
 
-    ImportResult importImage(Uri uri, StickerTextRecognizer recognizer) throws IOException, InterruptedException {
+    ImportResult importImage(Uri uri, StickerTextRecognizer recognizer, DeepSeekTagger tagging)
+            throws IOException, InterruptedException {
         ensureDirectory(originals);
         ensureDirectory(incoming);
         File temporary = File.createTempFile("import-", ".part", incoming);
@@ -216,12 +217,14 @@ final class LibraryStore extends SQLiteOpenHelper {
             }
 
             StickerImages.Scan scan = StickerImages.forRecognition(temporary);
-            String extension = extensionFor(scan.mimeType);
             String text = recognizer == null ? null : recognizer.recognize(scan.bitmap);
+            String extension = extensionFor(scan.mimeType);
+            String recognized = text == null ? "" : text;
+            DeepSeekTagger.Result classified = tagging == null ? null : tagging.classify(temporary, scan.animated, recognized);
 
             File image = new File(originals, digest + "." + extension);
             String name = displayName(uri, "表情包-" + digest.substring(0, 8) + "." + extension);
-            save(temporary, image, digest, name, scan, text == null ? "" : text);
+            save(temporary, image, digest, name, scan, recognized, classified);
             return text == null ? ImportResult.PARTIAL_RECOGNITION : ImportResult.SAVED;
         } finally {
             removeFile(temporary);
@@ -276,35 +279,93 @@ final class LibraryStore extends SQLiteOpenHelper {
         db.beginTransaction();
         try {
             db.delete(TAGS, "digest = ?", new String[] { sticker.digest });
-            ContentValues row = new ContentValues();
-            row.put("digest", sticker.digest);
-            for (String tag : tags) {
-                row.put("title", tag);
-                row.put("title_key", StickerSearch.tagKey(tag));
-                db.insertOrThrow(TAGS, null, row);
-            }
+            insertTags(db, sticker.digest, tags, SQLiteDatabase.CONFLICT_NONE);
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
         }
     }
 
-    private void save(File temporary, File image, String digest, String name, StickerImages.Scan scan,
-            String recognizedText) throws IOException {
+    void addSuggestedTags(Sticker sticker, DeepSeekTagger.Result result) {
         SQLiteDatabase db = getWritableDatabase();
-        String otherId = findOtherCategoryId(db);
+        db.beginTransaction();
+        try {
+            LibraryCategory category = roleCategory(db, result);
+            insertTags(db, sticker.digest, suggestedTags(result, category), SQLiteDatabase.CONFLICT_IGNORE);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private void insertTags(SQLiteDatabase db, String digest, List<String> tags, int conflict) {
+        ContentValues row = new ContentValues();
+        row.put("digest", digest);
+        for (String tag : tags) {
+            row.put("title", tag);
+            row.put("title_key", StickerSearch.tagKey(tag));
+            db.insertWithOnConflict(TAGS, null, row, conflict);
+        }
+    }
+
+    private static LibraryCategory roleCategory(SQLiteDatabase db, DeepSeekTagger.Result result) {
+        if (result != null) {
+            if (result.verifiedCategoryId != null) {
+                return findCategory(db, "id = ?", result.verifiedCategoryId);
+            }
+            for (String role : result.roleNames) {
+                LibraryCategory category = findCategory(db, "title_key = ?", LibraryCategory.titleKey(role));
+                if (category != null) {
+                    return category;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static LibraryCategory findCategory(SQLiteDatabase db, String condition, String value) {
+        try (Cursor row = db.query(CATEGORIES, new String[] { "id", "title" }, condition,
+                new String[] { value }, null, null, null)) {
+            return row.moveToFirst() ? new LibraryCategory(row.getString(0), row.getString(1)) : null;
+        }
+    }
+
+    private static List<String> suggestedTags(DeepSeekTagger.Result result, LibraryCategory category) {
+        List<String> tags = new ArrayList<>(result.tags);
+        if (category != null) {
+            tags.add(0, category.title);
+        } else if (!result.roleNames.isEmpty()) {
+            tags.add(0, result.roleNames.get(0));
+        }
+        return tags;
+    }
+
+    private void save(File temporary, File image, String digest, String name, StickerImages.Scan scan,
+            String recognizedText, DeepSeekTagger.Result result) throws IOException {
+        SQLiteDatabase db = getWritableDatabase();
+        LibraryCategory role = roleCategory(db, result);
+        String category = role == null ? findOtherCategoryId(db) : role.id;
         ContentValues values = new ContentValues();
         values.put("digest", digest);
         values.put("filename", image.getName());
         values.put("name", name);
         values.put("mime", scan.mimeType);
-        values.put("category", otherId == null ? LibraryCategory.UNASSIGNED.id : otherId);
+        values.put("category", category == null ? LibraryCategory.UNASSIGNED.id : category);
         values.put("recognized_text", recognizedText);
         values.put("animated", scan.animated ? 1 : 0);
         values.put("imported_at", System.currentTimeMillis());
         Files.move(temporary.toPath(), image.toPath(), StandardCopyOption.ATOMIC_MOVE);
         try {
-            db.insertOrThrow(TABLE, null, values);
+            db.beginTransaction();
+            try {
+                db.insertOrThrow(TABLE, null, values);
+                if (result != null) {
+                    insertTags(db, digest, suggestedTags(result, role), SQLiteDatabase.CONFLICT_IGNORE);
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
         } catch (RuntimeException error) {
             removeFile(image);
             throw error;

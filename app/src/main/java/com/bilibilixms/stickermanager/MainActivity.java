@@ -11,6 +11,7 @@ import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.Layout;
 import android.text.TextUtils;
@@ -18,8 +19,10 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -48,10 +51,13 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.bilibilixms.stickermanager.NavigationDrawer.Destination;
 
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -70,7 +76,7 @@ public final class MainActivity extends ComponentActivity {
     private LinearLayout libraryPage;
     private CategoryTabs categoryTabs;
     private CategorySettings categorySettings;
-    private LinearLayout settingsPage;
+    private ScrollView settingsPage;
     private ProjectInfo infoPage;
     private TextView destinationTitle;
     private final Set<String> selectedStickers = new LinkedHashSet<>();
@@ -90,8 +96,17 @@ public final class MainActivity extends ComponentActivity {
     private String restoredDetail;
     private Uri animationToSave;
     private ActivityResultLauncher<Intent> animationSaver;
+    private ActivityResultLauncher<String> zipSaver;
     private Dialog detail;
     private AlertDialog libraryDialog;
+    private AlertDialog importPrompt;
+    private AlertDialog exportPicker;
+    private boolean restoreExportPicker;
+    private Button chooseExport;
+    private Button exportAll;
+    private TextView exportStatus;
+    private ProgressBar exportProgress;
+    private LibraryViewModel.ExportStatus zipState = LibraryViewModel.ExportStatus.done("");
     private String detailDigest;
 
     private Button importButton;
@@ -133,10 +148,10 @@ public final class MainActivity extends ComponentActivity {
         model = viewModels.get(LibraryViewModel.class);
         themeTransition = viewModels.get(ThemeTransition.class);
         ActivityResultLauncher<String[]> filePicker = registerForActivityResult(
-                new ActivityResultContracts.OpenMultipleDocuments(), model::importImages);
+                new ActivityResultContracts.OpenMultipleDocuments(), this::receiveImport);
         ActivityResultLauncher<PickVisualMediaRequest> photoPicker = registerForActivityResult(
                 new ActivityResultContracts.PickMultipleVisualMedia(LibraryStore.MAX_IMPORT_COUNT),
-                model::importImages);
+                this::receiveImport);
         animationSaver = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
             Uri source = animationToSave;
             animationToSave = null;
@@ -150,10 +165,13 @@ public final class MainActivity extends ComponentActivity {
                 model.saveAnimation(source, destination);
             }
         });
+        zipSaver = registerForActivityResult(new ActivityResultContracts.CreateDocument("application/zip"),
+                model::finishZipExport);
         if (saved != null) {
             filter = saved.getString("category");
             restoredDetail = saved.getString("detail");
             animationToSave = BundleCompat.getParcelable(saved, "animationToSave", Uri.class);
+            restoreExportPicker = saved.getBoolean("exportPicker");
             String previousPage = saved.getBoolean("settings") ? Destination.SETTINGS.name()
                     : Destination.HOME.name();
             destination = Destination.valueOf(saved.getString("page", previousPage));
@@ -182,9 +200,14 @@ public final class MainActivity extends ComponentActivity {
                         Toast.LENGTH_LONG).show();
             }
         });
+        model.zipExport().observe(this, state -> {
+            zipState = state;
+            updateExportPanel();
+        });
         if (saved == null) {
             importSharedImages(getIntent());
         }
+        showImportPrompt();
     }
 
     @Override
@@ -219,7 +242,72 @@ public final class MainActivity extends ComponentActivity {
         if (destination != Destination.HOME) {
             selectCategory(null);
         }
-        model.importImages(shared);
+        receiveImport(shared);
+    }
+
+    private void receiveImport(List<Uri> selected) {
+        if (selected.isEmpty()) {
+            return;
+        }
+        if (model.deepSeek().isEnabled()) {
+            model.addImportDraft(selected);
+            showImportPrompt();
+        } else {
+            model.importImages(selected, null);
+        }
+    }
+
+    private void showImportPrompt() {
+        LibraryViewModel.ImportDraft draft = model.nextImportDraft();
+        if (draft == null || importPrompt != null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        LinearLayout content = Ui.column(this);
+        content.setPaddingRelative(dp(24), dp(6), dp(24), 0);
+        EditText instructions = new EditText(this);
+        instructions.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        instructions.setGravity(Gravity.TOP | Gravity.START);
+        instructions.setMinLines(2);
+        instructions.setMaxLines(5);
+        instructions.setTextSize(15);
+        instructions.setHint("例如：这批大多是柴郡，优先和柴郡分类的样图比较。");
+        instructions.setContentDescription("本批分类提示词，可选");
+        instructions.setFilters(new InputFilter[] { new InputFilter.LengthFilter(600) });
+        instructions.setText(draft.prompt);
+        instructions.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                draft.prompt = s.toString();
+            }
+            @Override public void afterTextChanged(Editable text) {}
+        });
+        content.addView(instructions, pageRow(0, 0, 0));
+
+        CheckBox compare = new CheckBox(this);
+        compare.setText("用已有分类的样图核对");
+        compare.setTextColor(getColor(Ui.INK));
+        compare.setChecked(draft.compareSamples);
+        compare.setOnCheckedChangeListener((button, checked) -> draft.compareSamples = checked);
+        content.addView(compare, pageRow(0, 8, 0));
+        TextView notice = Ui.text(this, "核对时会把分类中少量缩略样图发给 DeepSeek。画面吻合才补分类标签。",
+                13, Ui.MUTED, false);
+        content.addView(notice, pageRow(0, 2, 8));
+
+        importPrompt = new AlertDialog.Builder(this)
+                .setTitle("本批分类提示词（可选）")
+                .setView(content)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("开始导入", (dialog, button) ->
+                        model.importImages(draft.images,
+                                new LibraryViewModel.ImportInstructions(draft.prompt.trim(), draft.compareSamples)))
+                .create();
+        importPrompt.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        importPrompt.setOnDismissListener(ignored -> {
+            importPrompt = null;
+            model.finishImportDraft();
+            showImportPrompt();
+        });
+        importPrompt.show();
     }
 
     @Override
@@ -230,6 +318,7 @@ public final class MainActivity extends ComponentActivity {
         out.putString("query", search.getText().toString());
         out.putString("detail", detailDigest == null ? restoredDetail : detailDigest);
         out.putParcelable("animationToSave", animationToSave);
+        out.putBoolean("exportPicker", restoreExportPicker || (exportPicker != null && exportPicker.isShowing()));
         out.putStringArrayList("selection", new ArrayList<>(selectedStickers));
     }
 
@@ -240,6 +329,13 @@ public final class MainActivity extends ComponentActivity {
         }
         if (libraryDialog != null) {
             libraryDialog.dismiss();
+        }
+        if (importPrompt != null) {
+            importPrompt.setOnDismissListener(null);
+            importPrompt.dismiss();
+        }
+        if (exportPicker != null) {
+            exportPicker.dismiss();
         }
         categorySettings.dismissDialog();
         grid.setAdapter(null);
@@ -383,8 +479,10 @@ public final class MainActivity extends ComponentActivity {
         });
     }
 
-    private LinearLayout createSettingsPage() {
+    private ScrollView createSettingsPage() {
+        ScrollView scroll = new ScrollView(this);
         LinearLayout page = Ui.column(this);
+        scroll.addView(page);
         SharedPreferences appearance = appearancePreferences(this);
         Switch nightMode = new Switch(this);
         nightMode.setText("夜间模式");
@@ -401,7 +499,90 @@ public final class MainActivity extends ComponentActivity {
             recreate();
         });
         page.addView(nightMode, pageRow(20, 22, 0));
-        return page;
+        page.addView(createExportPanel(), pageRow(20, 12, 0));
+        page.addView(new DeepSeekPanel(this, model.deepSeek()), pageRow(20, 12, 20));
+        return scroll;
+    }
+
+    private LinearLayout createExportPanel() {
+        LinearLayout panel = Ui.column(this);
+        panel.setBackground(Ui.surface(this, Ui.SURFACE, 14));
+        panel.setPaddingRelative(dp(14), dp(12), dp(14), dp(14));
+        TextView heading = Ui.text(this, "导出表情包", 16, Ui.INK, true);
+        heading.setAccessibilityHeading(true);
+        panel.addView(heading);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setBaselineAligned(false);
+        panel.addView(actions, pageRow(0, 10, 0));
+        chooseExport = Ui.button(this, "选择表情", Ui.ACCENT_SURFACE, Ui.PRIMARY);
+        chooseExport.setOnClickListener(view -> openExportPicker(false));
+        actions.addView(chooseExport, new LinearLayout.LayoutParams(0, WRAP, 1));
+        exportAll = Ui.button(this, "一键导出全部", Ui.PRIMARY, Ui.ON_PRIMARY);
+        exportAll.setOnClickListener(view -> saveZip(null));
+        LinearLayout.LayoutParams allLayout = new LinearLayout.LayoutParams(0, WRAP, 1);
+        allLayout.setMarginStart(dp(8));
+        actions.addView(exportAll, allLayout);
+
+        exportStatus = Ui.text(this, "", 14, Ui.MUTED, false);
+        exportStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        panel.addView(exportStatus, pageRow(0, 8, 0));
+        exportProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        panel.addView(exportProgress, new LinearLayout.LayoutParams(MATCH, dp(8)));
+        updateExportPanel();
+        return panel;
+    }
+
+    private void updateExportPanel() {
+        boolean ready = !zipState.busy && !current.busy && !current.stickers.isEmpty();
+        chooseExport.setEnabled(ready);
+        exportAll.setEnabled(ready);
+        String message = zipState.message;
+        if (zipState.total > 0) {
+            message += " " + zipState.completed + " / " + zipState.total + " 张";
+        } else if (message.isEmpty() && !current.busy && current.stickers.isEmpty()) {
+            message = "表情包库为空。";
+        }
+        exportStatus.setText(message);
+        exportStatus.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+        exportProgress.setVisibility(zipState.total > 0 ? View.VISIBLE : View.GONE);
+        if (zipState.total > 0) {
+            exportProgress.setMax(zipState.total);
+            exportProgress.setProgress(zipState.completed);
+        }
+    }
+
+    private void openExportPicker(boolean restoring) {
+        if (exportPicker != null || current.stickers.isEmpty() || zipState.busy) {
+            return;
+        }
+        Set<String> selected = model.exportPickerSelection();
+        if (!restoring) {
+            selected.clear();
+        }
+        exportPicker = StickerExportPicker.create(this, current.stickers, images, selected,
+                this::saveZip, () -> exportPicker = null);
+        exportPicker.show();
+    }
+
+    private void saveZip(Set<String> selection) {
+        if ((selection != null && selection.isEmpty()) || zipState.busy) {
+            return;
+        }
+        if (!model.prepareZipExport(selection)) {
+            Toast.makeText(this, "无法准备导出，请检查剩余空间。", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (exportPicker != null) {
+            exportPicker.dismiss();
+        }
+        String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT));
+        try {
+            zipSaver.launch("柴郡表情包-" + timestamp + ".zip");
+        } catch (ActivityNotFoundException error) {
+            model.finishZipExport(null);
+            Toast.makeText(this, "当前设备没有可用的文件选择器。", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void navigateFromDrawer(Destination target) {
@@ -604,6 +785,11 @@ public final class MainActivity extends ComponentActivity {
     private void showState(LibraryViewModel.State state) {
         boolean changed = state.stickers != current.stickers;
         current = state;
+        updateExportPanel();
+        if (restoreExportPicker && !state.busy) {
+            restoreExportPicker = false;
+            openExportPicker(true);
+        }
         importButton.setEnabled(!state.busy);
         importButton.setAlpha(state.busy ? 0.58f : 1f);
         if (changed && !selectedStickers.isEmpty()) {

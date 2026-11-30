@@ -122,6 +122,12 @@ final class StickerDetail {
             model.toggleFavorite(sticker);
         }).setEnabled(editable);
         action(organization, "编辑标签", Ui.PAGE, Ui.INK, this::editTags).setEnabled(editable);
+        if (model.deepSeek().isEnabled()) {
+            action(organization, "AI 补标签", Ui.ACCENT_SURFACE, Ui.PRIMARY, () -> {
+                dialog.dismiss();
+                model.organizeSticker(sticker);
+            }).setEnabled(editable);
+        }
     }
 
     private void share(StickerSharing.Target target) {
