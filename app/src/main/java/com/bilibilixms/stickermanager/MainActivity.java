@@ -3,6 +3,7 @@ package com.bilibilixms.stickermanager;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -32,8 +33,10 @@ import android.widget.Toast;
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.PickVisualMediaRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.graphics.Insets;
+import androidx.core.os.BundleCompat;
 import androidx.core.view.GravityCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -80,13 +83,15 @@ public final class MainActivity extends ComponentActivity {
             } else if (!selectedStickers.isEmpty()) {
                 clearSelection();
             } else {
-                showDestination(destination == Destination.INFO ? Destination.SETTINGS : Destination.HOME);
+                showDestination(Destination.HOME);
             }
         }
     };
     private String restoredDetail;
+    private Uri animationToSave;
+    private ActivityResultLauncher<Intent> animationSaver;
     private Dialog detail;
-    private AlertDialog selectionDialog;
+    private AlertDialog libraryDialog;
     private String detailDigest;
 
     private Button importButton;
@@ -127,22 +132,38 @@ public final class MainActivity extends ComponentActivity {
         ViewModelProvider viewModels = new ViewModelProvider(this);
         model = viewModels.get(LibraryViewModel.class);
         themeTransition = viewModels.get(ThemeTransition.class);
-        ActivityResultLauncher<String[]> picker = registerForActivityResult(
+        ActivityResultLauncher<String[]> filePicker = registerForActivityResult(
                 new ActivityResultContracts.OpenMultipleDocuments(), model::importImages);
+        ActivityResultLauncher<PickVisualMediaRequest> photoPicker = registerForActivityResult(
+                new ActivityResultContracts.PickMultipleVisualMedia(LibraryStore.MAX_IMPORT_COUNT),
+                model::importImages);
+        animationSaver = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+            Uri source = animationToSave;
+            animationToSave = null;
+            Intent data = result.getData();
+            if (result.getResultCode() != RESULT_OK || data == null || source == null) {
+                return;
+            }
+            Uri destination = data.getData();
+            if (destination != null && ContentResolver.SCHEME_CONTENT.equals(destination.getScheme())
+                    && !source.getAuthority().equals(destination.getAuthority())) {
+                model.saveAnimation(source, destination);
+            }
+        });
         if (saved != null) {
             filter = saved.getString("category");
             restoredDetail = saved.getString("detail");
+            animationToSave = BundleCompat.getParcelable(saved, "animationToSave", Uri.class);
             String previousPage = saved.getBoolean("settings") ? Destination.SETTINGS.name()
                     : Destination.HOME.name();
             destination = Destination.valueOf(saved.getString("page", previousPage));
         }
-        createLibrary(() -> {
-            try {
-                picker.launch(new String[] { "image/*" });
-            } catch (ActivityNotFoundException error) {
-                Toast.makeText(this, "当前设备没有可用的图片选择器。", Toast.LENGTH_LONG).show();
-            }
-        });
+        PickVisualMediaRequest imagesOnly = new PickVisualMediaRequest.Builder()
+                .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE)
+                .build();
+        createLibrary(() -> chooseImportSource(
+                () -> photoPicker.launch(imagesOnly),
+                () -> filePicker.launch(new String[] { "image/*" })));
         getOnBackPressedDispatcher().addCallback(this, pageBack);
         if (saved != null) {
             search.setText(saved.getString("query", ""));
@@ -172,6 +193,20 @@ public final class MainActivity extends ComponentActivity {
         importSharedImages(intent);
     }
 
+    private void chooseImportSource(Runnable pickPhotos, Runnable pickFiles) {
+        showLibraryDialog(new AlertDialog.Builder(this)
+                .setTitle("导入图片")
+                .setItems(new String[] { "系统照片", "文件目录" }, (ignored, source) -> {
+                    try {
+                        (source == 0 ? pickPhotos : pickFiles).run();
+                    } catch (ActivityNotFoundException error) {
+                        Toast.makeText(this, "当前设备没有可用的图片选择器。", Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .create());
+    }
+
     private void importSharedImages(Intent intent) {
         if (!StickerSharing.isImageShare(intent)) {
             return;
@@ -194,6 +229,7 @@ public final class MainActivity extends ComponentActivity {
         out.putString("page", destination.name());
         out.putString("query", search.getText().toString());
         out.putString("detail", detailDigest == null ? restoredDetail : detailDigest);
+        out.putParcelable("animationToSave", animationToSave);
         out.putStringArrayList("selection", new ArrayList<>(selectedStickers));
     }
 
@@ -202,8 +238,8 @@ public final class MainActivity extends ComponentActivity {
         if (detail != null) {
             detail.dismiss();
         }
-        if (selectionDialog != null) {
-            selectionDialog.dismiss();
+        if (libraryDialog != null) {
+            libraryDialog.dismiss();
         }
         categorySettings.dismissDialog();
         grid.setAdapter(null);
@@ -365,14 +401,6 @@ public final class MainActivity extends ComponentActivity {
             recreate();
         });
         page.addView(nightMode, pageRow(20, 22, 0));
-
-        Button info = Ui.button(this, Destination.INFO.title, Ui.SURFACE, Ui.INK);
-        info.setTextSize(16);
-        info.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        info.setCompoundDrawablesRelativeWithIntrinsicBounds(Destination.INFO.icon, 0, 0, 0);
-        info.setCompoundDrawablePadding(dp(12));
-        info.setOnClickListener(view -> showDestination(Destination.INFO));
-        page.addView(info, pageRow(20, 12, 0));
         return page;
     }
 
@@ -411,7 +439,7 @@ public final class MainActivity extends ComponentActivity {
         categorySettings.setVisibility(target == Destination.CATEGORIES ? View.VISIBLE : View.GONE);
         settingsPage.setVisibility(target == Destination.SETTINGS ? View.VISIBLE : View.GONE);
         infoPage.setVisibility(target == Destination.INFO ? View.VISIBLE : View.GONE);
-        sidebar.select(target == Destination.INFO ? Destination.SETTINGS : target);
+        sidebar.select(target);
         updateStatusVisibility();
         updateCategoryView();
     }
@@ -540,7 +568,7 @@ public final class MainActivity extends ComponentActivity {
         List<LibraryCategory> choices = new ArrayList<>(current.categories);
         choices.add(0, LibraryCategory.UNASSIGNED);
         String[] titles = choices.stream().map(category -> category.title).toArray(String[]::new);
-        showSelectionDialog(new AlertDialog.Builder(this)
+        showLibraryDialog(new AlertDialog.Builder(this)
                 .setTitle("修改 " + entries.size() + " 张表情的分类")
                 .setItems(titles, (ignored, index) -> {
                     clearSelection();
@@ -555,7 +583,7 @@ public final class MainActivity extends ComponentActivity {
         if (entries.isEmpty()) {
             return;
         }
-        showSelectionDialog(new AlertDialog.Builder(this)
+        showLibraryDialog(new AlertDialog.Builder(this)
                 .setTitle("移除选中的 " + entries.size() + " 张表情？")
                 .setMessage("将从表情包库移除所选图片，相册里的原图会保留。")
                 .setNegativeButton("取消", null)
@@ -564,12 +592,12 @@ public final class MainActivity extends ComponentActivity {
                     model.delete(entries);
                 })
                 .create());
-        selectionDialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(getColor(Ui.RED));
+        libraryDialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(getColor(Ui.RED));
     }
 
-    private void showSelectionDialog(AlertDialog dialog) {
-        selectionDialog = dialog;
-        dialog.setOnDismissListener(ignored -> selectionDialog = null);
+    private void showLibraryDialog(AlertDialog dialog) {
+        libraryDialog = dialog;
+        dialog.setOnDismissListener(ignored -> libraryDialog = null);
         dialog.show();
     }
 
@@ -690,11 +718,30 @@ public final class MainActivity extends ComponentActivity {
             return;
         }
         detailDigest = sticker.digest;
-        detail = new StickerDetail(this, sticker, current.categories, model, !current.busy)
+        detail = new StickerDetail(this, sticker, current.categories, model, !current.busy,
+                () -> saveAnimation(sticker))
                 .show(images, () -> {
                     detail = null;
                     detailDigest = null;
                 });
+    }
+
+    private void saveAnimation(Sticker sticker) {
+        if (!sticker.file.isFile()) {
+            Toast.makeText(this, "图片已不存在，请重新导入。", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        animationToSave = StickerSharing.originalUri(this, sticker);
+        Intent createFile = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(sticker.mimeType)
+                .putExtra(Intent.EXTRA_TITLE, StickerSharing.fileName(sticker));
+        try {
+            animationSaver.launch(createFile);
+        } catch (ActivityNotFoundException error) {
+            animationToSave = null;
+            Toast.makeText(this, "当前设备没有可用的文件选择器。", Toast.LENGTH_LONG).show();
+        }
     }
 
     private LinearLayout.LayoutParams pageRow(int side, int top, int bottom) {

@@ -4,14 +4,18 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.text.util.Linkify;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.regex.Pattern;
+
 final class ProjectInfo extends ScrollView {
     private static final String REPOSITORY = "https://github.com/bilibilixms/CheshireStickerManager";
+    private static final String FEEDBACK_EMAIL = "19581332645@163.com";
     private static final int MATCH = LayoutParams.MATCH_PARENT;
     private static final int WRAP = LayoutParams.WRAP_CONTENT;
 
@@ -36,7 +40,14 @@ final class ProjectInfo extends ScrollView {
         content.addView(open, action);
 
         addSection(content, "使用许可");
-        addBody(content, "允许个人非商业使用。禁止倒卖项目源码或安装包，禁止利用本项目盈利。", 6);
+        addBody(content, "允许个人非商业使用。除适用法律另有规定或著作权人事先书面许可外，禁止修改本项目、传播修改版、出售源码或安装包，或利用本项目接入广告、收费和盈利。", 6);
+
+        addSection(content, "反馈");
+        TextView feedback = addBody(content,
+                "如果您对该项目有更好的意见，或者您想定制属于您的专属功能，请您发送到邮箱 "
+                        + FEEDBACK_EMAIL + "。您的意见是对我的最大支持。", 6);
+        feedback.setLinkTextColor(context.getColor(Ui.PRIMARY));
+        Linkify.addLinks(feedback, Pattern.compile(Pattern.quote(FEEDBACK_EMAIL)), "mailto:");
 
         addSection(content, "更新与修复");
         addRow(content, Ui.text(context, "本次更新", 14, Ui.INK, true), 8);
@@ -51,10 +62,11 @@ final class ProjectInfo extends ScrollView {
         addRow(content, heading, 22);
     }
 
-    private void addBody(LinearLayout content, String text, int top) {
+    private TextView addBody(LinearLayout content, String text, int top) {
         TextView body = Ui.text(getContext(), text, 15, Ui.MUTED, false);
         body.setLineSpacing(dp(3), 1f);
         addRow(content, body, top);
+        return body;
     }
 
     private void addRow(LinearLayout content, TextView text, int top) {

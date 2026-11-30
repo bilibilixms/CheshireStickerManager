@@ -1,16 +1,21 @@
 package com.bilibilixms.stickermanager;
 
 import android.app.Application;
+import android.content.ContentResolver;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
 import android.util.Log;
+import android.widget.Toast;
 
 import androidx.lifecycle.AndroidViewModel;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -145,6 +150,35 @@ public final class LibraryViewModel extends AndroidViewModel {
     void recordShare(Sticker sticker) {
         long sharedAt = System.currentTimeMillis();
         update(() -> store.recordShare(sticker, sharedAt), "正在记录分享…", "无法保存分享记录。");
+    }
+
+    void saveAnimation(Uri source, Uri destination) {
+        Application app = getApplication();
+        ContentResolver resolver = app.getContentResolver();
+        STORAGE.execute(() -> {
+            String message = "已保存原动图";
+            try (InputStream input = resolver.openInputStream(source);
+                    OutputStream output = resolver.openOutputStream(destination, "wt")) {
+                if (input == null || output == null) {
+                    throw new IOException("Cannot open animation or destination");
+                }
+                byte[] buffer = new byte[64 * 1024];
+                int size;
+                while ((size = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, size);
+                }
+            } catch (IOException | RuntimeException error) {
+                Log.w("StickerLibrary", "Could not save original animation", error);
+                message = "无法保存原动图，请换一个位置后重试。";
+                try {
+                    DocumentsContract.deleteDocument(resolver, destination);
+                } catch (IOException | RuntimeException cleanupError) {
+                    Log.w("StickerLibrary", "Could not remove unfinished export", cleanupError);
+                }
+            }
+            String result = message;
+            main.post(() -> Toast.makeText(app, result, Toast.LENGTH_SHORT).show());
+        });
     }
 
     private void importBatch(List<Uri> selected, int total, int duplicateUris, State before) {

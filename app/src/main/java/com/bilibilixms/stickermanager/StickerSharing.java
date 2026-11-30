@@ -14,6 +14,7 @@ import androidx.core.content.IntentCompat;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 final class StickerSharing {
     enum Target {
@@ -81,30 +82,58 @@ final class StickerSharing {
             return false;
         }
 
-        Uri uri = FileProvider.getUriForFile(activity, activity.getPackageName() + ".stickers",
-                sticker.file, sticker.name);
+        String name = fileName(sticker);
+        Uri uri = originalUri(activity, sticker);
+        if (sticker.animated) {
+            uri = uri.buildUpon().appendQueryParameter(StickerFileProvider.AS_FILE, "1").build();
+        }
         Intent send = new Intent(Intent.ACTION_SEND)
-                .setType(sticker.mimeType)
+                .setType(sticker.animated ? StickerFileProvider.FILE_MIME_TYPE : sticker.mimeType)
                 .putExtra(Intent.EXTRA_STREAM, uri)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        send.setClipData(ClipData.newRawUri(sticker.name, uri));
+        send.setClipData(ClipData.newRawUri(name, uri));
 
         if (target != null) {
             Intent direct = new Intent(send).setPackage(target.packageName);
-            if (launchTarget(activity, direct) || launchTarget(activity, direct.setType("image/*"))) {
+            if (launchTarget(activity, direct)
+                    || (!sticker.animated && launchTarget(activity, direct.setType("image/*")))) {
                 return true;
+            }
+            if (sticker.animated) {
+                Toast.makeText(activity, "无法直接把动图作为文件发到" + target.title
+                        + "。请先保存原动图，再从聊天里的「文件」发送。", Toast.LENGTH_LONG).show();
+                return false;
             }
             Toast.makeText(activity, target.title + " 无法直接接收这张图片，请在分享面板选择应用。",
                     Toast.LENGTH_LONG).show();
         }
 
         try {
-            activity.startActivity(Intent.createChooser(send, "分享表情包"));
+            activity.startActivity(Intent.createChooser(send, sticker.animated ? "分享原动图文件" : "分享表情包"));
             return true;
         } catch (ActivityNotFoundException | SecurityException error) {
-            Toast.makeText(activity, "当前设备没有可用的图片分享应用。", Toast.LENGTH_LONG).show();
+            Toast.makeText(activity, sticker.animated ? "没有可用的文件分享应用，可以先保存原动图。"
+                    : "当前设备没有可用的图片分享应用。", Toast.LENGTH_LONG).show();
             return false;
         }
+    }
+
+    static Uri originalUri(Activity activity, Sticker sticker) {
+        return FileProvider.getUriForFile(activity, activity.getPackageName() + ".stickers",
+                sticker.file, fileName(sticker));
+    }
+
+    static String fileName(Sticker sticker) {
+        if (!sticker.animated) {
+            return sticker.name;
+        }
+        String storedName = sticker.file.getName();
+        int extensionStart = storedName.lastIndexOf('.');
+        if (extensionStart < 0) {
+            return sticker.name;
+        }
+        String extension = storedName.substring(extensionStart);
+        return sticker.name.toLowerCase(Locale.ROOT).endsWith(extension) ? sticker.name : sticker.name + extension;
     }
 
     private static boolean launchTarget(Activity activity, Intent intent) {

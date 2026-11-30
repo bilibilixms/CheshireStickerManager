@@ -39,7 +39,7 @@ final class StickerDetail {
     private AlertDialog confirmation;
 
     StickerDetail(Activity activity, Sticker sticker, List<LibraryCategory> categories,
-            LibraryViewModel model, boolean editable) {
+            LibraryViewModel model, boolean editable, Runnable saveAnimation) {
         this.activity = activity;
         this.sticker = sticker;
         this.categories = categories;
@@ -104,8 +104,15 @@ final class StickerDetail {
         action(shares, "分享到 QQ", Ui.ACCENT_SURFACE, Ui.INK,
                 () -> share(StickerSharing.Target.QQ));
 
+        if (sticker.animated) {
+            LinearLayout files = row(body, 8);
+            action(files, "按文件分享", Ui.PAGE, Ui.INK, () -> share(null));
+            action(files, "保存原动图", Ui.PAGE, Ui.INK, saveAnimation);
+        }
         LinearLayout management = row(body, 8);
-        action(management, "系统分享", Ui.PAGE, Ui.INK, () -> share(null));
+        if (!sticker.animated) {
+            action(management, "系统分享", Ui.PAGE, Ui.INK, () -> share(null));
+        }
         action(management, "修改分类", Ui.PAGE, Ui.INK, this::chooseCategory).setEnabled(editable);
         action(management, "移除", Ui.PAGE, Ui.RED, this::confirmRemoval).setEnabled(editable);
 

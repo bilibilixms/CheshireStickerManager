@@ -7,6 +7,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.core.graphics.Insets;
@@ -14,7 +15,7 @@ import androidx.core.graphics.Insets;
 import java.util.EnumMap;
 import java.util.function.Consumer;
 
-final class NavigationDrawer extends LinearLayout {
+final class NavigationDrawer extends ScrollView {
     enum Destination {
         HOME("主页", R.drawable.ic_nav_home),
         CATEGORIES("分类管理", R.drawable.ic_nav_categories),
@@ -31,29 +32,32 @@ final class NavigationDrawer extends LinearLayout {
     }
 
     private final EnumMap<Destination, Button> buttons = new EnumMap<>(Destination.class);
+    private final LinearLayout content;
 
     NavigationDrawer(Context context, Runnable close, Consumer<Destination> navigate) {
         super(context);
-        setOrientation(VERTICAL);
         setBackgroundColor(context.getColor(Ui.PAGE));
         applyInsets(Insets.NONE);
+        content = Ui.column(context);
+        addView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         LinearLayout heading = new LinearLayout(context);
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        addView(heading, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        content.addView(heading, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         TextView title = Ui.text(context, context.getText(R.string.app_name), 22, Ui.INK, true);
         title.setAccessibilityHeading(true);
         title.setPaddingRelative(dp(4), 0, dp(8), 0);
-        heading.addView(title, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        heading.addView(title, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
         Button closeButton = Ui.button(context, "×", Ui.ACCENT_SURFACE, Ui.PRIMARY);
         closeButton.setTextSize(23);
         closeButton.setContentDescription("关闭导航侧边栏");
         closeButton.setOnClickListener(view -> close.run());
-        heading.addView(closeButton, new LayoutParams(dp(48), dp(48)));
+        heading.addView(closeButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         addDestination(Destination.HOME, navigate);
         addDestination(Destination.CATEGORIES, navigate);
         addDestination(Destination.SETTINGS, navigate);
+        addDestination(Destination.INFO, navigate);
     }
 
     void applyInsets(Insets safe) {
@@ -74,9 +78,9 @@ final class NavigationDrawer extends LinearLayout {
         button.setSingleLine(true);
         button.setEllipsize(TextUtils.TruncateAt.END);
         button.setOnClickListener(view -> navigate.accept(destination));
-        LayoutParams params = new LayoutParams(LayoutParams.MATCH_PARENT, dp(50));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(50));
         params.topMargin = dp(buttons.isEmpty() ? 16 : 4);
-        addView(button, params);
+        content.addView(button, params);
         buttons.put(destination, button);
     }
 
