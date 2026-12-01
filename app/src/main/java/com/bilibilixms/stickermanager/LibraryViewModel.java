@@ -259,12 +259,8 @@ public final class LibraryViewModel extends AndroidViewModel {
         STORAGE.execute(() -> importBatch(selected, total, duplicateUris, previous, instructions));
     }
 
-    void setCategory(Sticker sticker, LibraryCategory category) {
-        setCategory(Collections.singletonList(sticker), category);
-    }
-
-    void setCategory(List<Sticker> stickers, LibraryCategory category) {
-        update(() -> store.setCategory(stickers, category), "正在保存分类…", "无法保存分类，请重试。");
+    void setCategories(List<Sticker> stickers, List<LibraryCategory> categories) {
+        update(() -> store.setCategories(stickers, categories), "正在保存分类…", "无法保存分类，请重试。");
     }
 
     void addCategory(String title) {
@@ -291,6 +287,10 @@ public final class LibraryViewModel extends AndroidViewModel {
         update(() -> store.setTags(sticker, tags), "正在保存标签…", "无法保存标签，请重试。");
     }
 
+    void setImageText(Sticker sticker, String text) {
+        update(() -> store.setImageText(sticker, text), "正在保存图片文字…", "无法保存图片文字，请重试。");
+    }
+
     void organizeSticker(Sticker sticker) {
         pendingOperations.addLast(previous -> {
             state.setValue(previous.withStatus(true, 0, 0, "正在使用 DeepSeek 整理表情包…"));
@@ -298,14 +298,14 @@ public final class LibraryViewModel extends AndroidViewModel {
                 DeepSeekTagger tagging = new DeepSeekTagger(deepSeek);
                 String message = "请在设置中开启 DeepSeek 整理。";
                 try {
-                    DeepSeekTagger.Result result = tagging.classify(sticker.file, sticker.animated, sticker.recognizedText);
+                    DeepSeekTagger.Result result = tagging.classify(sticker.file, sticker.animated);
                     if (result != null) {
-                        store.addSuggestedTags(sticker, result);
+                        store.applySuggestedMetadata(sticker, result);
                         if (tagging.reviewCount() > 0) {
                             message = "这张表情的 AI 识别未获结果，已添加「待确认」。";
                         } else {
-                            message = result.tags.isEmpty() && result.roleNames.isEmpty()
-                                    ? "未识别到可补充的标签。" : "DeepSeek 整理完成。";
+                            message = result.tags.isEmpty() && result.roleNames.isEmpty() && result.imageText.isEmpty()
+                                    ? "未识别到可补充的文字或标签。" : "DeepSeek 整理完成。";
                         }
                     } else if (tagging.errorMessage() != null) {
                         message = tagging.errorMessage();
@@ -314,7 +314,7 @@ public final class LibraryViewModel extends AndroidViewModel {
                     Thread.currentThread().interrupt();
                     message = "DeepSeek 整理已中断，请重试。";
                 } catch (RuntimeException error) {
-                    message = "无法保存 DeepSeek 标签，请重试。";
+                    message = "无法保存 DeepSeek 识别结果，请重试。";
                 }
                 finishUpdate(previous, message, 0);
             });
@@ -361,7 +361,6 @@ public final class LibraryViewModel extends AndroidViewModel {
         int saved = 0;
         int failed = 0;
         int duplicates = duplicateUris;
-        int incomplete = 0;
         int needsReview = 0;
         int unavailableReferences = 0;
         DeepSeekTagger tagging = null;
@@ -385,34 +384,27 @@ public final class LibraryViewModel extends AndroidViewModel {
                     ? new DeepSeekReferences(before.categories, before.stickers) : null;
             tagging = new DeepSeekTagger(deepSeek, guides, references);
         }
-        try (StickerTextRecognizer recognizer = openRecognizer()) {
-            for (int index = 0; index < total; index++) {
-                try {
-                    int previousReviewCount = tagging == null ? 0 : tagging.reviewCount();
-                    LibraryStore.ImportResult result = store.importImage(selected.get(index), recognizer, tagging);
-                    if (result == LibraryStore.ImportResult.DUPLICATE) {
-                        duplicates++;
-                    } else {
-                        saved++;
-                        if (tagging != null) {
-                            needsReview += tagging.reviewCount() - previousReviewCount;
-                        }
-                        if (result == LibraryStore.ImportResult.PARTIAL_RECOGNITION) {
-                            incomplete++;
-                        }
+        for (int index = 0; index < total; index++) {
+            try {
+                int previousReviewCount = tagging == null ? 0 : tagging.reviewCount();
+                LibraryStore.ImportResult result = store.importImage(selected.get(index), tagging);
+                if (result == LibraryStore.ImportResult.DUPLICATE) {
+                    duplicates++;
+                } else {
+                    saved++;
+                    if (tagging != null) {
+                        needsReview += tagging.reviewCount() - previousReviewCount;
                     }
-                } catch (InterruptedException error) {
-                    Thread.currentThread().interrupt();
-                    failed += total - index;
-                    break;
-                } catch (IOException | RuntimeException error) {
-                    Log.w("StickerLibrary", "Could not import selected image", error);
-                    failed++;
                 }
-                state.postValue(before.withStatus(true, index + 1, total, ""));
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                failed += total - index;
+                break;
+            } catch (IOException | RuntimeException error) {
+                Log.w("StickerLibrary", "Could not import selected image", error);
+                failed++;
             }
-        } catch (RuntimeException error) {
-            Log.w("StickerLibrary", "Could not release recognizer", error);
+            state.postValue(before.withStatus(true, index + 1, total, ""));
         }
 
         StringBuilder result = new StringBuilder("已导入 ").append(saved).append(" 张");
@@ -422,9 +414,6 @@ public final class LibraryViewModel extends AndroidViewModel {
         if (failed > 0) {
             result.append("，").append(failed).append(" 张导入失败"
                     + "（请检查图片格式、文件是否损坏及大小是否超过 40 MB）");
-        }
-        if (incomplete > 0) {
-            result.append("，").append(incomplete).append(" 张文字识别未完成");
         }
         if (tagging != null && tagging.incomplete() > 0) {
             result.append("。有 ").append(tagging.incomplete()).append(" 张未完成 DeepSeek 整理。")
@@ -441,15 +430,6 @@ public final class LibraryViewModel extends AndroidViewModel {
                     .append(" 张，请分批导入其余图片");
         }
         finishUpdate(before, result.toString(), duplicates);
-    }
-
-    private static StickerTextRecognizer openRecognizer() {
-        try {
-            return new StickerTextRecognizer();
-        } catch (RuntimeException error) {
-            Log.e("StickerLibrary", "Could not initialize text recognizer", error);
-            return null;
-        }
     }
 
     private void update(Runnable operation, String busyMessage, String errorMessage) {

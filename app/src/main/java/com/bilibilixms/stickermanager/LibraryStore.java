@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -32,6 +33,7 @@ final class LibraryStore extends SQLiteOpenHelper {
     private static final long MAX_IMAGE_BYTES = 40L * 1024 * 1024;
     private static final String TABLE = "stickers";
     private static final String CATEGORIES = "categories";
+    private static final String STICKER_CATEGORIES = "sticker_categories";
     private static final String TAGS = "sticker_tags";
     private static final String LEGACY_CATEGORY_IDS = "('ANIMATED','ANIMAL','PEOPLE','ILLUSTRATION','CAPTION','OTHER')";
     private static final char[] HEX = "0123456789abcdef".toCharArray();
@@ -39,10 +41,10 @@ final class LibraryStore extends SQLiteOpenHelper {
     private final File originals;
     private final File incoming;
 
-    enum ImportResult { SAVED, DUPLICATE, PARTIAL_RECOGNITION }
+    enum ImportResult { SAVED, DUPLICATE }
 
     LibraryStore(Context context) {
-        super(context, "library.db", null, 4);
+        super(context, "library.db", null, 5);
         resolver = context.getContentResolver();
         originals = new File(context.getFilesDir(), "stickers");
         incoming = new File(context.getFilesDir(), "importing");
@@ -62,11 +64,12 @@ final class LibraryStore extends SQLiteOpenHelper {
         createCategories(db);
         insertCategory(db, LibraryCategory.OTHER.id, LibraryCategory.OTHER.title);
         createStickerMetadata(db);
+        createCategoryAssignments(db);
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (newVersion != 4 || oldVersion < 1) {
+        if (newVersion != 5 || oldVersion < 1) {
             throw new IllegalStateException("Missing library database migration");
         }
         if (oldVersion == 1) {
@@ -75,7 +78,24 @@ final class LibraryStore extends SQLiteOpenHelper {
         if (oldVersion < 3) {
             createStickerMetadata(db);
         }
-        migrateDefaultCategories(db);
+        if (oldVersion < 4) {
+            migrateDefaultCategories(db);
+        } else {
+            ensureOtherCategory(db);
+        }
+        createCategoryAssignments(db);
+        db.execSQL("INSERT INTO sticker_categories (digest, category_id) "
+                + "SELECT s.digest, c.id FROM stickers s JOIN categories c ON s.category = c.id "
+                + "WHERE c.title_key != ?", new Object[] { LibraryCategory.titleKey(LibraryCategory.OTHER.title) });
+    }
+
+    private void createCategoryAssignments(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE stickers ADD COLUMN text_edited INTEGER NOT NULL DEFAULT 0");
+        db.execSQL("CREATE TABLE sticker_categories ("
+                + "digest TEXT NOT NULL REFERENCES stickers(digest) ON DELETE CASCADE, "
+                + "category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE, "
+                + "PRIMARY KEY (digest, category_id))");
+        db.execSQL("CREATE INDEX sticker_categories_category ON sticker_categories(category_id)");
     }
 
     private void createStickerMetadata(SQLiteDatabase db) {
@@ -92,7 +112,17 @@ final class LibraryStore extends SQLiteOpenHelper {
     }
 
     private void migrateDefaultCategories(SQLiteDatabase db) {
-        String otherId = findOtherCategoryId(db);
+        String otherId = ensureOtherCategory(db);
+        ContentValues assignment = new ContentValues();
+        assignment.put("category", otherId);
+        String[] keepOther = { otherId };
+        db.update(TABLE, assignment, "category IN " + LEGACY_CATEGORY_IDS + " AND category != ?", keepOther);
+        db.delete(CATEGORIES, "id IN " + LEGACY_CATEGORY_IDS + " AND id != ?", keepOther);
+    }
+
+    private String ensureOtherCategory(SQLiteDatabase db) {
+        LibraryCategory other = findCategory(db, "title_key = ?", LibraryCategory.titleKey(LibraryCategory.OTHER.title));
+        String otherId = other == null ? null : other.id;
         if (otherId == null) {
             otherId = LibraryCategory.OTHER.id;
             ContentValues title = new ContentValues();
@@ -103,18 +133,7 @@ final class LibraryStore extends SQLiteOpenHelper {
             }
         }
 
-        ContentValues assignment = new ContentValues();
-        assignment.put("category", otherId);
-        String[] keepOther = { otherId };
-        db.update(TABLE, assignment, "category IN " + LEGACY_CATEGORY_IDS + " AND category != ?", keepOther);
-        db.delete(CATEGORIES, "id IN " + LEGACY_CATEGORY_IDS + " AND id != ?", keepOther);
-    }
-
-    private String findOtherCategoryId(SQLiteDatabase db) {
-        try (Cursor row = db.query(CATEGORIES, new String[] { "id" }, "title_key = ?",
-                new String[] { LibraryCategory.titleKey(LibraryCategory.OTHER.title) }, null, null, null)) {
-            return row.moveToFirst() ? row.getString(0) : null;
-        }
+        return otherId;
     }
 
     void reconcile() {
@@ -149,18 +168,24 @@ final class LibraryStore extends SQLiteOpenHelper {
                 tags.computeIfAbsent(rows.getString(0), ignored -> new ArrayList<>()).add(rows.getString(1));
             }
         }
-        try (Cursor rows = db.rawQuery(
-                "SELECT s.digest, s.filename, s.name, s.mime, c.id, c.title, s.recognized_text, "
-                + "s.animated, s.favorite, s.shared_at "
-                + "FROM stickers s LEFT JOIN categories c ON s.category = c.id "
-                + "ORDER BY s.imported_at DESC, s.rowid DESC", null)) {
+        Map<String, List<LibraryCategory>> assigned = new HashMap<>();
+        try (Cursor rows = db.rawQuery("SELECT a.digest, c.id, c.title FROM sticker_categories a "
+                + "JOIN categories c ON c.id = a.category_id ORDER BY a.rowid", null)) {
             while (rows.moveToNext()) {
-                LibraryCategory category = rows.isNull(4) ? LibraryCategory.UNASSIGNED
-                        : new LibraryCategory(rows.getString(4), rows.getString(5));
+                assigned.computeIfAbsent(rows.getString(0), ignored -> new ArrayList<>())
+                        .add(new LibraryCategory(rows.getString(1), rows.getString(2)));
+            }
+        }
+        LibraryCategory other = findCategory(db, "title_key = ?", LibraryCategory.titleKey(LibraryCategory.OTHER.title));
+        List<LibraryCategory> fallback = Collections.singletonList(other == null ? LibraryCategory.OTHER : other);
+        try (Cursor rows = db.rawQuery(
+                "SELECT digest, filename, name, mime, recognized_text, animated, favorite, shared_at "
+                + "FROM stickers ORDER BY imported_at DESC, rowid DESC", null)) {
+            while (rows.moveToNext()) {
                 String digest = rows.getString(0);
                 entries.add(new Sticker(digest, new File(originals, rows.getString(1)),
-                        rows.getString(2), rows.getString(3), category,
-                        rows.getString(6), rows.getInt(7) != 0, rows.getInt(8) != 0, rows.getLong(9),
+                        rows.getString(2), rows.getString(3), assigned.getOrDefault(digest, fallback),
+                        rows.getString(4), rows.getInt(5) != 0, rows.getInt(6) != 0, rows.getLong(7),
                         tags.getOrDefault(digest, Collections.emptyList())));
             }
         }
@@ -192,20 +217,11 @@ final class LibraryStore extends SQLiteOpenHelper {
     }
 
     void deleteCategory(LibraryCategory category) {
-        SQLiteDatabase db = getWritableDatabase();
-        db.beginTransaction();
-        try {
-            ContentValues unassigned = new ContentValues();
-            unassigned.put("category", LibraryCategory.UNASSIGNED.id);
-            db.update(TABLE, unassigned, "category = ?", new String[] { category.id });
-            db.delete(CATEGORIES, "id = ?", new String[] { category.id });
-            db.setTransactionSuccessful();
-        } finally {
-            db.endTransaction();
-        }
+        getWritableDatabase().delete(CATEGORIES, "id = ? AND title_key != ?",
+                new String[] { category.id, LibraryCategory.titleKey(LibraryCategory.OTHER.title) });
     }
 
-    ImportResult importImage(Uri uri, StickerTextRecognizer recognizer, DeepSeekTagger tagging)
+    ImportResult importImage(Uri uri, DeepSeekTagger tagging)
             throws IOException, InterruptedException {
         ensureDirectory(originals);
         ensureDirectory(incoming);
@@ -216,33 +232,49 @@ final class LibraryStore extends SQLiteOpenHelper {
                 return ImportResult.DUPLICATE;
             }
 
-            StickerImages.Scan scan = StickerImages.forRecognition(temporary);
-            String text = recognizer == null ? null : recognizer.recognize(scan.bitmap);
+            StickerImages.Scan scan = StickerImages.scan(temporary);
             String extension = extensionFor(scan.mimeType);
-            String recognized = text == null ? "" : text;
-            DeepSeekTagger.Result classified = tagging == null ? null : tagging.classify(temporary, scan.animated, recognized);
+            DeepSeekTagger.Result classified = tagging == null ? null : tagging.classify(temporary, scan.animated);
 
             File image = new File(originals, digest + "." + extension);
             String name = displayName(uri, "表情包-" + digest.substring(0, 8) + "." + extension);
-            save(temporary, image, digest, name, scan, recognized, classified);
-            return text == null ? ImportResult.PARTIAL_RECOGNITION : ImportResult.SAVED;
+            save(temporary, image, digest, name, scan, classified);
+            return ImportResult.SAVED;
         } finally {
             removeFile(temporary);
         }
     }
 
-    void setCategory(List<Sticker> stickers, LibraryCategory category) {
-        ContentValues changes = new ContentValues();
+    void setCategories(List<Sticker> stickers, List<LibraryCategory> categories) {
         SQLiteDatabase db = getWritableDatabase();
-        changes.put("category", availableCategory(db, category.id));
         db.beginTransaction();
         try {
+            Set<String> available = new LinkedHashSet<>();
+            for (LibraryCategory choice : categories) {
+                LibraryCategory category = findCategory(db, "id = ?", choice.id);
+                if (category != null && !category.isOther()) {
+                    available.add(category.id);
+                }
+            }
+            if (available.size() > LibraryCategory.MAX_PER_STICKER) {
+                throw new IllegalArgumentException("Too many categories");
+            }
             for (Sticker sticker : stickers) {
-                db.update(TABLE, changes, "digest = ?", new String[] { sticker.digest });
+                db.delete(STICKER_CATEGORIES, "digest = ?", new String[] { sticker.digest });
+                insertCategories(db, sticker.digest, available);
             }
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
+        }
+    }
+
+    private static void insertCategories(SQLiteDatabase db, String digest, Iterable<String> categories) {
+        ContentValues row = new ContentValues();
+        row.put("digest", digest);
+        for (String id : categories) {
+            row.put("category_id", id);
+            db.insertOrThrow(STICKER_CATEGORIES, null, row);
         }
     }
 
@@ -286,12 +318,24 @@ final class LibraryStore extends SQLiteOpenHelper {
         }
     }
 
-    void addSuggestedTags(Sticker sticker, DeepSeekTagger.Result result) {
+    void setImageText(Sticker sticker, String text) {
+        ContentValues row = new ContentValues();
+        row.put("recognized_text", Sticker.normalizeImageText(text));
+        row.put("text_edited", 1);
+        getWritableDatabase().update(TABLE, row, "digest = ?", new String[] { sticker.digest });
+    }
+
+    void applySuggestedMetadata(Sticker sticker, DeepSeekTagger.Result result) {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
-            LibraryCategory category = roleCategory(db, result);
-            insertTags(db, sticker.digest, suggestedTags(result, category), SQLiteDatabase.CONFLICT_IGNORE);
+            insertTags(db, sticker.digest, suggestedTags(result, matchedCategories(db, result)),
+                    SQLiteDatabase.CONFLICT_IGNORE);
+            if (!result.imageText.isEmpty()) {
+                ContentValues row = new ContentValues();
+                row.put("recognized_text", result.imageText);
+                db.update(TABLE, row, "digest = ? AND text_edited = 0", new String[] { sticker.digest });
+            }
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
@@ -308,19 +352,24 @@ final class LibraryStore extends SQLiteOpenHelper {
         }
     }
 
-    private static LibraryCategory roleCategory(SQLiteDatabase db, DeepSeekTagger.Result result) {
-        if (result != null) {
-            if (result.verifiedCategoryId != null) {
-                return findCategory(db, "id = ?", result.verifiedCategoryId);
+    private static List<LibraryCategory> matchedCategories(SQLiteDatabase db, DeepSeekTagger.Result result) {
+        List<LibraryCategory> categories = new ArrayList<>();
+        for (String id : result.verifiedCategoryIds) {
+            LibraryCategory category = findCategory(db, "id = ?", id);
+            if (category != null && !category.isOther()) {
+                categories.add(category);
             }
+        }
+        if (categories.isEmpty()) {
             for (String role : result.roleNames) {
                 LibraryCategory category = findCategory(db, "title_key = ?", LibraryCategory.titleKey(role));
-                if (category != null) {
-                    return category;
+                if (category != null && !category.isOther()) {
+                    categories.add(category);
+                    break;
                 }
             }
         }
-        return null;
+        return categories;
     }
 
     private static LibraryCategory findCategory(SQLiteDatabase db, String condition, String value) {
@@ -330,28 +379,28 @@ final class LibraryStore extends SQLiteOpenHelper {
         }
     }
 
-    private static List<String> suggestedTags(DeepSeekTagger.Result result, LibraryCategory category) {
-        List<String> tags = new ArrayList<>(result.tags);
-        if (category != null) {
-            tags.add(0, category.title);
+    private static List<String> suggestedTags(DeepSeekTagger.Result result, List<LibraryCategory> categories) {
+        List<String> tags = new ArrayList<>();
+        if (!categories.isEmpty()) {
+            categories.forEach(category -> tags.add(category.title));
         } else if (!result.roleNames.isEmpty()) {
-            tags.add(0, result.roleNames.get(0));
+            tags.add(result.roleNames.get(0));
         }
+        tags.addAll(result.tags);
         return tags;
     }
 
     private void save(File temporary, File image, String digest, String name, StickerImages.Scan scan,
-            String recognizedText, DeepSeekTagger.Result result) throws IOException {
+            DeepSeekTagger.Result result) throws IOException {
         SQLiteDatabase db = getWritableDatabase();
-        LibraryCategory role = roleCategory(db, result);
-        String category = role == null ? findOtherCategoryId(db) : role.id;
         ContentValues values = new ContentValues();
         values.put("digest", digest);
         values.put("filename", image.getName());
         values.put("name", name);
         values.put("mime", scan.mimeType);
-        values.put("category", category == null ? LibraryCategory.UNASSIGNED.id : category);
-        values.put("recognized_text", recognizedText);
+        // Existing databases still require the legacy category column on insert.
+        values.put("category", "");
+        values.put("recognized_text", result == null ? "" : result.imageText);
         values.put("animated", scan.animated ? 1 : 0);
         values.put("imported_at", System.currentTimeMillis());
         Files.move(temporary.toPath(), image.toPath(), StandardCopyOption.ATOMIC_MOVE);
@@ -360,7 +409,11 @@ final class LibraryStore extends SQLiteOpenHelper {
             try {
                 db.insertOrThrow(TABLE, null, values);
                 if (result != null) {
-                    insertTags(db, digest, suggestedTags(result, role), SQLiteDatabase.CONFLICT_IGNORE);
+                    List<LibraryCategory> selected = matchedCategories(db, result);
+                    List<String> ids = new ArrayList<>();
+                    selected.forEach(category -> ids.add(category.id));
+                    insertCategories(db, digest, ids);
+                    insertTags(db, digest, suggestedTags(result, selected), SQLiteDatabase.CONFLICT_IGNORE);
                 }
                 db.setTransactionSuccessful();
             } finally {
@@ -369,16 +422,6 @@ final class LibraryStore extends SQLiteOpenHelper {
         } catch (RuntimeException error) {
             removeFile(image);
             throw error;
-        }
-    }
-
-    private String availableCategory(SQLiteDatabase db, String id) {
-        if (id.isEmpty()) {
-            return id;
-        }
-        try (Cursor row = db.query(CATEGORIES, new String[] { "id" }, "id = ?",
-                new String[] { id }, null, null, null)) {
-            return row.moveToFirst() ? id : LibraryCategory.UNASSIGNED.id;
         }
     }
 

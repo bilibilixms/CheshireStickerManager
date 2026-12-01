@@ -36,7 +36,7 @@ final class StickerAdapter extends ListAdapter<Sticker, StickerAdapter.Tile> {
 
         @Override
         public boolean areContentsTheSame(@NonNull Sticker oldItem, @NonNull Sticker newItem) {
-            return oldItem.category.id.equals(newItem.category.id)
+            return oldItem.categoryLabel.equals(newItem.categoryLabel)
                     && oldItem.name.equals(newItem.name)
                     && oldItem.recognizedText.equals(newItem.recognizedText)
                     && oldItem.favorite == newItem.favorite
@@ -106,9 +106,9 @@ final class StickerAdapter extends ListAdapter<Sticker, StickerAdapter.Tile> {
             longPressSticker.accept(sticker);
             return true;
         });
-        tile.itemView.setContentDescription(sticker.name + "，" + sticker.category.title
+        tile.itemView.setContentDescription(sticker.name + "，" + sticker.categoryLabel
                 + (sticker.favorite ? "，已收藏" : ""));
-        tile.caption.setText((sticker.favorite ? "★ " : "") + sticker.category.title);
+        tile.caption.setText((sticker.favorite ? "★ " : "") + sticker.categoryLabel);
         tile.select(selected.contains(sticker.digest));
         tile.motion.setVisibility(sticker.animated ? View.VISIBLE : View.GONE);
         tile.placeholder.setText("正在加载…");

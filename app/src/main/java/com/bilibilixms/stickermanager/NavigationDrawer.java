@@ -20,6 +20,7 @@ final class NavigationDrawer extends ScrollView {
         HOME("主页", R.drawable.ic_nav_home),
         CATEGORIES("分类管理", R.drawable.ic_nav_categories),
         SETTINGS("设置", R.drawable.ic_nav_settings),
+        TUTORIAL("教程", R.drawable.ic_nav_tutorial),
         INFO("信息", R.drawable.ic_nav_info);
 
         final String title;
@@ -57,6 +58,7 @@ final class NavigationDrawer extends ScrollView {
         addDestination(Destination.HOME, navigate);
         addDestination(Destination.CATEGORIES, navigate);
         addDestination(Destination.SETTINGS, navigate);
+        addDestination(Destination.TUTORIAL, navigate);
         addDestination(Destination.INFO, navigate);
     }
 

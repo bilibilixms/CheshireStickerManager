@@ -75,6 +75,7 @@ public final class MainActivity extends ComponentActivity {
     private CategoryTabs categoryTabs;
     private CategorySettings categorySettings;
     private ScrollView settingsPage;
+    private TutorialPage tutorialPage;
     private ProjectInfo infoPage;
     private TextView destinationTitle;
     private final Set<String> selectedStickers = new LinkedHashSet<>();
@@ -190,6 +191,7 @@ public final class MainActivity extends ComponentActivity {
                 () -> filePicker.launch(new String[] { "image/*" })));
         getOnBackPressedDispatcher().addCallback(this, pageBack);
         if (saved != null) {
+            tutorialPage.showImageGuide(saved.getBoolean("tutorialImages"));
             search.setText(saved.getString("query", ""));
             search.setSelection(search.length());
             ArrayList<String> selection = saved.getStringArrayList("selection");
@@ -314,6 +316,7 @@ public final class MainActivity extends ComponentActivity {
         super.onSaveInstanceState(out);
         out.putString("category", filter);
         out.putString("page", destination.name());
+        out.putBoolean("tutorialImages", tutorialPage.isImageGuideShown());
         out.putString("query", search.getText().toString());
         out.putString("detail", detailDigest == null ? restoredDetail : detailDigest);
         out.putParcelable("animationToSave", animationToSave);
@@ -415,6 +418,8 @@ public final class MainActivity extends ComponentActivity {
         screens.addView(categorySettings, new FrameLayout.LayoutParams(MATCH, MATCH));
         settingsPage = createSettingsPage();
         screens.addView(settingsPage, new FrameLayout.LayoutParams(MATCH, MATCH));
+        tutorialPage = new TutorialPage(this);
+        screens.addView(tutorialPage, new FrameLayout.LayoutParams(MATCH, MATCH));
         infoPage = new ProjectInfo(this);
         screens.addView(infoPage, new FrameLayout.LayoutParams(MATCH, MATCH));
         showDestination(destination);
@@ -617,6 +622,7 @@ public final class MainActivity extends ComponentActivity {
         libraryPage.setVisibility(home ? View.VISIBLE : View.GONE);
         categorySettings.setVisibility(target == Destination.CATEGORIES ? View.VISIBLE : View.GONE);
         settingsPage.setVisibility(target == Destination.SETTINGS ? View.VISIBLE : View.GONE);
+        tutorialPage.setVisibility(target == Destination.TUTORIAL ? View.VISIBLE : View.GONE);
         infoPage.setVisibility(target == Destination.INFO ? View.VISIBLE : View.GONE);
         sidebar.select(target);
         updateStatusVisibility();
@@ -744,17 +750,12 @@ public final class MainActivity extends ComponentActivity {
         if (entries.isEmpty()) {
             return;
         }
-        List<LibraryCategory> choices = new ArrayList<>(current.categories);
-        choices.add(0, LibraryCategory.UNASSIGNED);
-        String[] titles = choices.stream().map(category -> category.title).toArray(String[]::new);
-        showLibraryDialog(new AlertDialog.Builder(this)
-                .setTitle("修改 " + entries.size() + " 张表情的分类")
-                .setItems(titles, (ignored, index) -> {
+        showLibraryDialog(StickerCategoryPicker.create(this, "为 " + entries.size() + " 张表情设置相同分类",
+                current.categories, category -> entries.stream().allMatch(sticker -> sticker.belongsTo(category.id)),
+                selected -> {
                     clearSelection();
-                    model.setCategory(entries, choices.get(index));
-                })
-                .setNegativeButton("取消", null)
-                .create());
+                    model.setCategories(entries, selected);
+                }));
     }
 
     private void confirmSelectionRemoval() {
@@ -800,7 +801,7 @@ public final class MainActivity extends ComponentActivity {
         updateStatusVisibility();
         progress.setVisibility(state.total > 0 ? View.VISIBLE : View.GONE);
         if (state.total > 0) {
-            status.setText("正在导入并识别文字 " + state.processed + " / " + state.total + " 张");
+            status.setText("正在导入 " + state.processed + " / " + state.total + " 张");
             progress.setMax(state.total);
             progress.setProgress(state.processed);
         } else {
@@ -871,7 +872,7 @@ public final class MainActivity extends ComponentActivity {
         emptyAction.setVisibility(newLibrary ? View.VISIBLE : View.GONE);
         if (newLibrary) {
             emptyTitle.setText("表情包库还是空的");
-            emptyMessage.setText("导入图片后，可以搜索其中的文字。");
+            emptyMessage.setText("导入图片后，可按文件名、标签或已保存的图片文字搜索。");
         } else if (!query.isEmpty()) {
             emptyTitle.setText("没有找到匹配的表情包");
             emptyMessage.setText("试试其他关键词，或切换到「全部」。");
@@ -894,7 +895,7 @@ public final class MainActivity extends ComponentActivity {
         if (CategoryTabs.RECENT.equals(filter)) {
             return sticker.sharedAt > 0;
         }
-        return filter == null || filter.equals(sticker.category.id);
+        return filter == null || sticker.belongsTo(filter);
     }
 
     private void openSticker(Sticker sticker) {

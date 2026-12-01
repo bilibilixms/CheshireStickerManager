@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Set;
 
 final class DeepSeekReferences {
-    static final int MAX_CATEGORIES = 2;
+    static final int MAX_CATEGORIES = LibraryCategory.MAX_PER_STICKER;
     private static final int SAMPLES_PER_CATEGORY = 2;
     private static final int CANDIDATES_PER_CATEGORY = 5;
 
@@ -43,7 +43,7 @@ final class DeepSeekReferences {
     DeepSeekReferences(List<LibraryCategory> categories, List<Sticker> stickers) {
         for (LibraryCategory category : categories) {
             libraryTitles.add(StickerSearch.tagKey(category.title));
-            if (!category.id.isEmpty() && !category.title.equals(LibraryCategory.OTHER.title)) {
+            if (!category.isOther()) {
                 this.categories.put(category.id, category);
             }
         }
@@ -55,13 +55,16 @@ final class DeepSeekReferences {
 
     private void collect(List<Sticker> stickers, boolean favorite) {
         for (Sticker sticker : stickers) {
-            String id = sticker.category.id;
-            if (sticker.favorite != favorite || !categories.containsKey(id) || !sticker.file.isFile()) {
+            if (sticker.favorite != favorite || !sticker.file.isFile()) {
                 continue;
             }
-            List<Sticker> entries = candidates.computeIfAbsent(id, ignored -> new ArrayList<>());
-            if (entries.size() < CANDIDATES_PER_CATEGORY) {
-                entries.add(sticker);
+            for (LibraryCategory category : sticker.categories) {
+                if (categories.containsKey(category.id)) {
+                    List<Sticker> entries = candidates.computeIfAbsent(category.id, ignored -> new ArrayList<>());
+                    if (entries.size() < CANDIDATES_PER_CATEGORY) {
+                        entries.add(sticker);
+                    }
+                }
             }
         }
     }
