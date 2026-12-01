@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+check_branch=false
+while read -r local_ref local_object remote_ref remote_object; do
+    case "$local_ref" in
+        refs/heads/*) check_branch=true ;;
+    esac
+done
+
+if [ "$check_branch" = true ]; then
+    exec ./gradlew --no-daemon :app:ci
+fi
