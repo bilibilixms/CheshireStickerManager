@@ -11,7 +11,6 @@ import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
-import android.text.InputFilter;
 import android.text.InputType;
 import android.text.Layout;
 import android.text.TextUtils;
@@ -19,10 +18,8 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -54,6 +51,7 @@ import com.bilibilixms.stickermanager.NavigationDrawer.Destination;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -97,9 +95,11 @@ public final class MainActivity extends ComponentActivity {
     private Uri animationToSave;
     private ActivityResultLauncher<Intent> animationSaver;
     private ActivityResultLauncher<String> zipSaver;
+    private ActivityResultLauncher<PickVisualMediaRequest> referencePicker;
+    private ActivityResultLauncher<PickVisualMediaRequest> singleReferencePicker;
     private Dialog detail;
     private AlertDialog libraryDialog;
-    private AlertDialog importPrompt;
+    private ImportReferenceDialog importPrompt;
     private AlertDialog exportPicker;
     private boolean restoreExportPicker;
     private Button chooseExport;
@@ -167,6 +167,12 @@ public final class MainActivity extends ComponentActivity {
         });
         zipSaver = registerForActivityResult(new ActivityResultContracts.CreateDocument("application/zip"),
                 model::finishZipExport);
+        referencePicker = registerForActivityResult(
+                new ActivityResultContracts.PickMultipleVisualMedia(ImportReferenceGroup.MAX_IMAGES),
+                this::receiveReferenceImages);
+        singleReferencePicker = registerForActivityResult(new ActivityResultContracts.PickVisualMedia(),
+                image -> receiveReferenceImages(image == null ? Collections.emptyList()
+                        : Collections.singletonList(image)));
         if (saved != null) {
             filter = saved.getString("category");
             restoredDetail = saved.getString("detail");
@@ -262,52 +268,45 @@ public final class MainActivity extends ComponentActivity {
         if (draft == null || importPrompt != null || isFinishing() || isDestroyed()) {
             return;
         }
-        LinearLayout content = Ui.column(this);
-        content.setPaddingRelative(dp(24), dp(6), dp(24), 0);
-        EditText instructions = new EditText(this);
-        instructions.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        instructions.setGravity(Gravity.TOP | Gravity.START);
-        instructions.setMinLines(2);
-        instructions.setMaxLines(5);
-        instructions.setTextSize(15);
-        instructions.setHint("例如：这批大多是柴郡，优先和柴郡分类的样图比较。");
-        instructions.setContentDescription("本批分类提示词，可选");
-        instructions.setFilters(new InputFilter[] { new InputFilter.LengthFilter(600) });
-        instructions.setText(draft.prompt);
-        instructions.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
-                draft.prompt = s.toString();
-            }
-            @Override public void afterTextChanged(Editable text) {}
-        });
-        content.addView(instructions, pageRow(0, 0, 0));
-
-        CheckBox compare = new CheckBox(this);
-        compare.setText("用已有分类的样图核对");
-        compare.setTextColor(getColor(Ui.INK));
-        compare.setChecked(draft.compareSamples);
-        compare.setOnCheckedChangeListener((button, checked) -> draft.compareSamples = checked);
-        content.addView(compare, pageRow(0, 8, 0));
-        TextView notice = Ui.text(this, "核对时会把分类中少量缩略样图发给 DeepSeek。画面吻合才补分类标签。",
-                13, Ui.MUTED, false);
-        content.addView(notice, pageRow(0, 2, 8));
-
-        importPrompt = new AlertDialog.Builder(this)
-                .setTitle("本批分类提示词（可选）")
-                .setView(content)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("开始导入", (dialog, button) ->
-                        model.importImages(draft.images,
-                                new LibraryViewModel.ImportInstructions(draft.prompt.trim(), draft.compareSamples)))
-                .create();
-        importPrompt.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        importPrompt.setOnDismissListener(ignored -> {
-            importPrompt = null;
-            model.finishImportDraft();
-            showImportPrompt();
-        });
+        importPrompt = new ImportReferenceDialog(this, draft, images, group -> chooseReferenceImages(draft, group),
+                instructions -> model.importImages(draft.images, instructions), () -> {
+                    importPrompt = null;
+                    model.finishImportDraft();
+                    showImportPrompt();
+                });
         importPrompt.show();
+    }
+
+    private void chooseReferenceImages(LibraryViewModel.ImportDraft draft, ImportReferenceGroup group) {
+        int remaining = ImportReferenceGroup.MAX_IMAGES - group.images.size();
+        if (remaining <= 0 || draft.pickingFor != null) {
+            return;
+        }
+        PickVisualMediaRequest.Builder request = new PickVisualMediaRequest.Builder()
+                .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE);
+        draft.pickingFor = group;
+        try {
+            if (remaining == 1) {
+                singleReferencePicker.launch(request.build());
+            } else {
+                referencePicker.launch(request.setMaxItems(remaining).build());
+            }
+        } catch (ActivityNotFoundException error) {
+            draft.pickingFor = null;
+            Toast.makeText(this, "找不到图片选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void receiveReferenceImages(List<Uri> selected) {
+        LibraryViewModel.ImportDraft draft = model.nextImportDraft();
+        if (draft == null || draft.pickingFor == null) {
+            return;
+        }
+        draft.pickingFor.addImages(selected);
+        draft.pickingFor = null;
+        if (importPrompt != null) {
+            importPrompt.refreshImages();
+        }
     }
 
     @Override
@@ -331,8 +330,7 @@ public final class MainActivity extends ComponentActivity {
             libraryDialog.dismiss();
         }
         if (importPrompt != null) {
-            importPrompt.setOnDismissListener(null);
-            importPrompt.dismiss();
+            importPrompt.dismissSilently();
         }
         if (exportPicker != null) {
             exportPicker.dismiss();

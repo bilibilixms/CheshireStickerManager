@@ -1,8 +1,10 @@
 package com.bilibilixms.stickermanager;
 
+import android.content.ContentResolver;
 import android.graphics.Bitmap;
 import android.graphics.ImageDecoder;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.util.Size;
 
 import java.io.File;
@@ -29,7 +31,15 @@ final class StickerImages {
     }
 
     static Bitmap thumbnail(File file, int maxEdge) throws IOException {
-        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file), (decoder, info, source) -> {
+        return thumbnail(ImageDecoder.createSource(file), maxEdge);
+    }
+
+    static Bitmap thumbnail(ContentResolver resolver, Uri uri, int maxEdge) throws IOException {
+        return thumbnail(ImageDecoder.createSource(resolver, uri), maxEdge);
+    }
+
+    private static Bitmap thumbnail(ImageDecoder.Source input, int maxEdge) throws IOException {
+        return ImageDecoder.decodeBitmap(input, (decoder, info, source) -> {
             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
             fit(decoder, info, maxEdge);
         });

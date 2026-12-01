@@ -1,10 +1,12 @@
 package com.bilibilixms.stickermanager;
 
+import android.content.ContentResolver;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.SystemClock;
 import android.util.Base64;
 
@@ -22,7 +24,14 @@ final class DeepSeekImages {
     private DeepSeekImages() {}
 
     static String reference(File file) throws IOException {
-        Bitmap preview = StickerImages.thumbnail(file, 320);
+        return encodeReference(StickerImages.thumbnail(file, 320));
+    }
+
+    static String reference(ContentResolver resolver, Uri uri) throws IOException {
+        return encodeReference(StickerImages.thumbnail(resolver, uri, 256));
+    }
+
+    private static String encodeReference(Bitmap preview) throws IOException {
         try {
             return asDataUrl(preview);
         } finally {

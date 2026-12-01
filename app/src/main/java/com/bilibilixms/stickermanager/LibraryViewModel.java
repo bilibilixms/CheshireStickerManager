@@ -46,20 +46,28 @@ public final class LibraryViewModel extends AndroidViewModel {
 
     static final class ImportDraft {
         final List<Uri> images;
-        String prompt = "";
+        final List<ImportReferenceGroup> groups = new ArrayList<>();
+        ImportReferenceGroup pickingFor;
+        int activeGroup;
         boolean compareSamples = true;
 
         ImportDraft(List<Uri> images) {
             this.images = new ArrayList<>(images);
+            groups.add(new ImportReferenceGroup());
         }
     }
 
     static final class ImportInstructions {
-        final String prompt;
+        final List<ImportReferenceGroup> groups = new ArrayList<>();
         final boolean compareSamples;
 
-        ImportInstructions(String prompt, boolean compareSamples) {
-            this.prompt = prompt;
+        ImportInstructions(List<ImportReferenceGroup> groups, boolean compareSamples) {
+            for (ImportReferenceGroup group : groups) {
+                ImportReferenceGroup copy = group.snapshot();
+                if (!copy.prompt.isEmpty() || !copy.images.isEmpty()) {
+                    this.groups.add(copy);
+                }
+            }
             this.compareSamples = compareSamples;
         }
     }
@@ -293,8 +301,12 @@ public final class LibraryViewModel extends AndroidViewModel {
                     DeepSeekTagger.Result result = tagging.classify(sticker.file, sticker.animated, sticker.recognizedText);
                     if (result != null) {
                         store.addSuggestedTags(sticker, result);
-                        message = result.tags.isEmpty() && result.roleNames.isEmpty()
-                                ? "未识别到可补充的标签。" : "DeepSeek 整理完成。";
+                        if (tagging.reviewCount() > 0) {
+                            message = "这张表情的 AI 识别未获结果，已添加「待确认」。";
+                        } else {
+                            message = result.tags.isEmpty() && result.roleNames.isEmpty()
+                                    ? "未识别到可补充的标签。" : "DeepSeek 整理完成。";
+                        }
                     } else if (tagging.errorMessage() != null) {
                         message = tagging.errorMessage();
                     }
@@ -350,20 +362,41 @@ public final class LibraryViewModel extends AndroidViewModel {
         int failed = 0;
         int duplicates = duplicateUris;
         int incomplete = 0;
+        int needsReview = 0;
+        int unavailableReferences = 0;
         DeepSeekTagger tagging = null;
         if (instructions != null && deepSeek.isEnabled()) {
+            ContentResolver resolver = getApplication().getContentResolver();
+            List<DeepSeekTagger.Guide> guides = new ArrayList<>();
+            for (ImportReferenceGroup group : instructions.groups) {
+                List<String> previews = new ArrayList<>();
+                for (Uri image : group.images) {
+                    try {
+                        previews.add(DeepSeekImages.reference(resolver, image));
+                    } catch (IOException | RuntimeException error) {
+                        unavailableReferences++;
+                    }
+                }
+                if (!group.prompt.isEmpty() || !previews.isEmpty()) {
+                    guides.add(new DeepSeekTagger.Guide(group.prompt, previews));
+                }
+            }
             DeepSeekReferences references = instructions.compareSamples
                     ? new DeepSeekReferences(before.categories, before.stickers) : null;
-            tagging = new DeepSeekTagger(deepSeek, instructions.prompt, references);
+            tagging = new DeepSeekTagger(deepSeek, guides, references);
         }
         try (StickerTextRecognizer recognizer = openRecognizer()) {
             for (int index = 0; index < total; index++) {
                 try {
+                    int previousReviewCount = tagging == null ? 0 : tagging.reviewCount();
                     LibraryStore.ImportResult result = store.importImage(selected.get(index), recognizer, tagging);
                     if (result == LibraryStore.ImportResult.DUPLICATE) {
                         duplicates++;
                     } else {
                         saved++;
+                        if (tagging != null) {
+                            needsReview += tagging.reviewCount() - previousReviewCount;
+                        }
                         if (result == LibraryStore.ImportResult.PARTIAL_RECOGNITION) {
                             incomplete++;
                         }
@@ -396,6 +429,12 @@ public final class LibraryViewModel extends AndroidViewModel {
         if (tagging != null && tagging.incomplete() > 0) {
             result.append("。有 ").append(tagging.incomplete()).append(" 张未完成 DeepSeek 整理。")
                     .append(tagging.errorMessage());
+        }
+        if (needsReview > 0) {
+            result.append("。有 ").append(needsReview).append(" 张已标为「待确认」，可搜索 #待确认。");
+        }
+        if (unavailableReferences > 0) {
+            result.append("。有 ").append(unavailableReferences).append(" 张参考图无法读取，已跳过。");
         }
         if (selected.size() > total) {
             result.append("。每批最多导入 ").append(LibraryStore.MAX_IMPORT_COUNT)
