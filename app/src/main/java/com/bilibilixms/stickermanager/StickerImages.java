@@ -12,21 +12,21 @@ import java.io.IOException;
 
 final class StickerImages {
     static final class Scan {
-        Bitmap bitmap;
         String mimeType;
         boolean animated;
     }
 
     private StickerImages() {}
 
-    static Scan forRecognition(File file) throws IOException {
+    static Scan scan(File file) throws IOException {
         Scan scan = new Scan();
-        scan.bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file), (decoder, info, source) -> {
+        Bitmap preview = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file), (decoder, info, source) -> {
             scan.mimeType = info.getMimeType();
             scan.animated = info.isAnimated();
             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-            fit(decoder, info, 1440);
+            fit(decoder, info, 128);
         });
+        preview.recycle();
         return scan;
     }
 

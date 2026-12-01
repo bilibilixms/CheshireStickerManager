@@ -10,8 +10,8 @@ android {
         applicationId 'com.bilibilixms.stickermanager'
         minSdk 28
         targetSdk 36
-        versionCode 3
-        versionName '0.23'
+        versionCode 4
+        versionName '0.24'
     }
 
     buildFeatures {
@@ -30,7 +30,6 @@ dependencies {
     implementation 'androidx.drawerlayout:drawerlayout:1.2.0'
     implementation 'androidx.lifecycle:lifecycle-livedata-core:2.8.7'
     implementation 'androidx.recyclerview:recyclerview:1.4.0'
-    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
 }
 
 tasks.register('ci') {

@@ -7,6 +7,7 @@ import android.graphics.Color;
 import android.graphics.drawable.Animatable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -22,10 +23,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.IOException;
-import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 
 final class StickerDetail {
     private final Activity activity;
@@ -84,7 +86,7 @@ final class StickerDetail {
 
         TextView name = text(body, sticker.name, 18, Ui.INK, true, 14);
         name.setAccessibilityHeading(true);
-        String category = sticker.category.title;
+        String category = sticker.categoryLabel;
         if (sticker.animated) {
             category += "（动图）";
         }
@@ -116,14 +118,17 @@ final class StickerDetail {
         action(management, "修改分类", Ui.PAGE, Ui.INK, this::chooseCategory).setEnabled(editable);
         action(management, "移除", Ui.PAGE, Ui.RED, this::confirmRemoval).setEnabled(editable);
 
+        LinearLayout edits = row(body, 8);
+        action(edits, "编辑标签", Ui.PAGE, Ui.INK, this::editTags).setEnabled(editable);
+        action(edits, "编辑图中文字", Ui.PAGE, Ui.INK, this::editImageText).setEnabled(editable);
+
         LinearLayout organization = row(body, 8);
         action(organization, sticker.favorite ? "取消收藏" : "收藏", Ui.ACCENT_SURFACE, Ui.PRIMARY, () -> {
             dialog.dismiss();
             model.toggleFavorite(sticker);
         }).setEnabled(editable);
-        action(organization, "编辑标签", Ui.PAGE, Ui.INK, this::editTags).setEnabled(editable);
         if (model.deepSeek().isEnabled()) {
-            action(organization, "AI 补标签", Ui.ACCENT_SURFACE, Ui.PRIMARY, () -> {
+            action(organization, "AI 识字和补标签", Ui.ACCENT_SURFACE, Ui.PRIMARY, () -> {
                 dialog.dismiss();
                 model.organizeSticker(sticker);
             }).setEnabled(editable);
@@ -137,11 +142,23 @@ final class StickerDetail {
     }
 
     private void editTags() {
+        editField("编辑标签", "用逗号或换行分隔标签。", "例如 猫猫，晚安", String.join("，", sticker.tags),
+                value -> model.setTags(sticker, StickerSearch.parseTags(value)));
+    }
+
+    private void editImageText() {
+        editField("编辑图中文字", "保存的文字可在主页搜索。", "输入图片中的文字", sticker.recognizedText,
+                value -> model.setImageText(sticker, value), new InputFilter.LengthFilter(Sticker.MAX_IMAGE_TEXT_LENGTH));
+    }
+
+    private void editField(String title, String message, String hint, String initial,
+            Consumer<String> save, InputFilter... filters) {
         EditText input = new EditText(activity);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setMaxLines(4);
-        input.setHint("例如 猫猫，晚安");
-        input.setText(String.join("，", sticker.tags));
+        input.setHint(hint);
+        input.setFilters(filters);
+        input.setText(initial);
         input.setSelection(input.length());
         FrameLayout field = new FrameLayout(activity);
         field.setPadding(Ui.dp(activity, 24), 0, Ui.dp(activity, 24), 0);
@@ -149,14 +166,14 @@ final class StickerDetail {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         confirmation = new AlertDialog.Builder(activity)
-                .setTitle("编辑标签")
-                .setMessage("用逗号或换行分隔标签。")
+                .setTitle(title)
+                .setMessage(message)
                 .setView(field)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("保存", (ignored, which) -> {
-                    List<String> tags = StickerSearch.parseTags(input.getText().toString());
+                    String value = input.getText().toString();
                     dialog.dismiss();
-                    model.setTags(sticker, tags);
+                    save.accept(value);
                 })
                 .show();
     }
@@ -204,29 +221,12 @@ final class StickerDetail {
     }
 
     private void chooseCategory() {
-        List<LibraryCategory> choices = new ArrayList<>(categories);
-        choices.add(LibraryCategory.UNASSIGNED);
-        String[] titles = new String[choices.size()];
-        int checked = -1;
-        for (int index = 0; index < choices.size(); index++) {
-            LibraryCategory choice = choices.get(index);
-            titles[index] = choice.title;
-            if (sticker.category.id.equals(choice.id)) {
-                checked = index;
-            }
-        }
-        confirmation = new AlertDialog.Builder(activity)
-                .setTitle("修改分类")
-                .setSingleChoiceItems(titles, checked, (picker, index) -> {
-                    picker.dismiss();
+        confirmation = StickerCategoryPicker.create(activity, "修改分类", categories,
+                category -> sticker.belongsTo(category.id), selected -> {
                     dialog.dismiss();
-                    LibraryCategory choice = choices.get(index);
-                    if (!sticker.category.id.equals(choice.id)) {
-                        model.setCategory(sticker, choice);
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                    model.setCategories(Collections.singletonList(sticker), selected);
+                });
+        confirmation.show();
     }
 
     private void confirmRemoval() {

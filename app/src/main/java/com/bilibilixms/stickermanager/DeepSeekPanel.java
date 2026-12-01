@@ -43,7 +43,7 @@ final class DeepSeekPanel extends LinearLayout {
         addView(enabled, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         TextView description = Ui.text(context,
-                "开启后，导入时会把缩小后的画面和识字结果发给 DeepSeek，用当前 API Key 的额度识别角色并补充标签。",
+                "开启后，导入时会把缩小后的画面发给 DeepSeek，用当前 API Key 的额度提取图片文字、识别角色并补充标签。",
                 14, Ui.MUTED, false);
         description.setLineSpacing(Ui.dp(context, 2), 1f);
         addView(description);

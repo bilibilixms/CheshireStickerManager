@@ -96,7 +96,7 @@ final class CategorySettings extends LinearLayout {
         label.setOnClickListener(view -> selectCategory.accept(id));
         row.addView(label, new LayoutParams(0, dp(52), 1));
 
-        if (category != null) {
+        if (category != null && !category.isOther()) {
             ImageButton remove = Ui.iconButton(activity, R.drawable.ic_delete_category,
                     "删除分类 " + title, android.R.color.transparent);
             remove.setEnabled(!busy);
@@ -151,7 +151,7 @@ final class CategorySettings extends LinearLayout {
     private void confirmDeletion(LibraryCategory category) {
         AlertDialog prompt = new AlertDialog.Builder(activity)
                 .setTitle("删除「" + category.title + "」？")
-                .setMessage("此分类中的表情会保留在「全部」里，之后可以重新分类。")
+                .setMessage("表情会保留在「全部」和所属的其他分类中。只属于这个分类的表情会移到「其它」。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("删除", (ignored, which) -> deleteCategory.accept(category))
                 .create();
