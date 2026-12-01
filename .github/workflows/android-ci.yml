@@ -29,7 +29,5 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - name: Install Android SDK platform
-        run: sdkmanager --install 'platforms;android-36'
       - name: Run Gradle checks
         run: ./gradlew --no-daemon :app:ci
