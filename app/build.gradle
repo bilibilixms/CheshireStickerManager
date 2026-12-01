@@ -32,3 +32,9 @@ dependencies {
     implementation 'androidx.recyclerview:recyclerview:1.4.0'
     implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
 }
+
+tasks.register('ci') {
+    group = 'verification'
+    description = 'Runs lint, local unit tests, and the debug build.'
+    dependsOn 'lintDebug', 'testDebugUnitTest', 'assembleDebug'
+}

@@ -53,3 +53,19 @@
 ```
 
 Windows PowerShell 使用 `./gradlew.bat :app:assembleDebug`。生成的 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。
+
+## 提交前检查
+
+提交 Pull Request 前，请用 JDK 17 和 Android SDK Platform 36 运行本地 CI。它会执行 Android Lint、本地单元测试和调试包构建。
+
+```bash
+./gradlew :app:ci
+```
+
+在 Windows PowerShell 中运行 `.\gradlew.bat :app:ci`。如需自动在推送分支前运行检查，可在仓库根目录启用 Git 钩子。
+
+```bash
+git config --local core.hooksPath .githooks
+```
+
+Pull Request 提交或更新后，GitHub Actions 会运行同一套检查，结果显示在 PR 的 **Checks** 页签。
