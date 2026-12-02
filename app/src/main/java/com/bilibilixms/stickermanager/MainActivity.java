@@ -935,9 +935,9 @@ public final class MainActivity extends ComponentActivity {
             return;
         }
         detailDigest = sticker.digest;
-        detail = new StickerDetail(this, sticker, current.categories, model, !current.busy,
+        detail = new StickerDetail(this, sticker, current.categories, model, images, !current.busy,
                 () -> saveAnimation(sticker))
-                .show(images, () -> {
+                .show(() -> {
                     detail = null;
                     detailDigest = null;
                 });
