@@ -51,6 +51,9 @@ final class ProjectInfo extends ScrollView {
 
         addSection(content, "更新与修复");
         addRow(content, Ui.text(context, "v" + BuildConfig.VERSION_NAME + " · 本次更新", 14, Ui.INK, true), 8);
+        addBody(content, "导入时先保存原图，再同时识别最多 3 张表情。切到其他应用后仍可继续，允许通知后可查看进度。", 4);
+        addBody(content, "逐张保存导入进度。识别中断后可点「继续导入」，系统停止应用后可重新打开恢复。", 6);
+        addRow(content, Ui.text(context, "v0.24", 14, Ui.INK, true), 12);
         addBody(content, "一张表情最多可归入 5 个分类。详情页可手动编辑图中文字，升级时保留原有分类和文字。", 4);
         addBody(content, "移除离线 OCR 以缩小安装包。DeepSeek 在联网识别时一并返回文字和标签。", 6);
         addBody(content, "侧栏新增图文教程，介绍 API Key 配置、图片导入和分组提示词。", 6);

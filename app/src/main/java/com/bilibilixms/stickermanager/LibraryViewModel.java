@@ -14,6 +14,7 @@ import android.widget.Toast;
 import androidx.lifecycle.AndroidViewModel;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
+import androidx.lifecycle.Observer;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -26,11 +27,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 public final class LibraryViewModel extends AndroidViewModel {
-    private static final ExecutorService STORAGE = Executors.newSingleThreadExecutor();
+    private static final ExecutorService STORAGE = LibraryStore.STORAGE;
     private static final String ZIP_ALL = "all";
     private static final String ZIP_SELECTION = "selection";
     private final LibraryStore store;
@@ -43,6 +43,9 @@ public final class LibraryViewModel extends AndroidViewModel {
     private final SharedPreferences exportRequest;
     private final Set<String> exportPickerSelection = new LinkedHashSet<>();
     private int pendingDuplicateCount;
+    private State libraryState = State.loading();
+    private ImportService.Progress importProgress;
+    private final Observer<ImportService.Progress> importObserver = this::onImportProgress;
 
     static final class ImportDraft {
         final List<Uri> images;
@@ -132,8 +135,9 @@ public final class LibraryViewModel extends AndroidViewModel {
                 Log.e("StickerLibrary", "Could not load library", error);
                 initial = State.loading().withStatus(false, 0, 0, "无法读取表情包库，请重新打开应用。");
             }
-            publishResult(initial, 0);
+            publishResult(initial);
         });
+        ImportService.progress.observeForever(importObserver);
     }
 
     LiveData<State> state() {
@@ -232,12 +236,49 @@ public final class LibraryViewModel extends AndroidViewModel {
     }
 
     void importImages(List<Uri> selected, ImportInstructions instructions) {
-        if (selected.isEmpty()) {
-            return;
+        List<ImportReferenceGroup> groups = instructions == null ? Collections.emptyList() : instructions.groups;
+        ImportService.enqueue(getApplication(), selected, groups,
+                instructions != null, instructions != null && instructions.compareSamples);
+    }
+
+    boolean importPaused() {
+        return importProgress != null && importProgress.paused;
+    }
+
+    private void onImportProgress(ImportService.Progress update) {
+        importProgress = update;
+        pendingDuplicateCount += update.takeDuplicates();
+        if (update.refresh) {
+            if (!update.running && !update.paused) {
+                libraryState = libraryState.withStatus(libraryState.busy, 0, 0, update.message);
+            }
+            STORAGE.execute(this::refreshImportLibrary);
         }
-        List<Uri> requested = new ArrayList<>(selected);
-        pendingOperations.addLast(previous -> startImport(requested, previous, instructions));
+        renderState();
         startNextOperation();
+    }
+
+    private void refreshImportLibrary() {
+        try {
+            State content = readLibrary("");
+            main.post(() -> {
+                libraryState = new State(content.stickers, content.categories, libraryState.busy,
+                        libraryState.processed, libraryState.total, libraryState.message);
+                renderState();
+            });
+        } catch (RuntimeException error) {
+            Log.w("StickerLibrary", "Could not refresh library after import", error);
+        }
+    }
+
+    private void renderState() {
+        ImportService.Progress update = importProgress;
+        if (update != null && (update.running || update.paused)) {
+            state.setValue(libraryState.withStatus(libraryState.busy || update.running,
+                    update.processed, update.total, update.message));
+        } else {
+            state.setValue(libraryState);
+        }
     }
 
     private void startNextOperation() {
@@ -249,14 +290,6 @@ public final class LibraryViewModel extends AndroidViewModel {
         if (next != null) {
             next.accept(previous);
         }
-    }
-
-    private void startImport(List<Uri> requested, State previous, ImportInstructions instructions) {
-        List<Uri> selected = new ArrayList<>(new LinkedHashSet<>(requested));
-        int duplicateUris = requested.size() - selected.size();
-        int total = Math.min(selected.size(), LibraryStore.MAX_IMPORT_COUNT);
-        state.setValue(previous.withStatus(true, 0, total, ""));
-        STORAGE.execute(() -> importBatch(selected, total, duplicateUris, previous, instructions));
     }
 
     void setCategories(List<Sticker> stickers, List<LibraryCategory> categories) {
@@ -293,7 +326,8 @@ public final class LibraryViewModel extends AndroidViewModel {
 
     void organizeSticker(Sticker sticker) {
         pendingOperations.addLast(previous -> {
-            state.setValue(previous.withStatus(true, 0, 0, "正在使用 DeepSeek 整理表情包…"));
+            libraryState = previous.withStatus(true, 0, 0, "正在使用 DeepSeek 整理表情包…");
+            renderState();
             STORAGE.execute(() -> {
                 DeepSeekTagger tagging = new DeepSeekTagger(deepSeek);
                 String message = "请在设置中开启 DeepSeek 整理。";
@@ -316,7 +350,7 @@ public final class LibraryViewModel extends AndroidViewModel {
                 } catch (RuntimeException error) {
                     message = "无法保存 DeepSeek 识别结果，请重试。";
                 }
-                finishUpdate(previous, message, 0);
+                finishUpdate(previous, message);
             });
         });
         startNextOperation();
@@ -356,98 +390,23 @@ public final class LibraryViewModel extends AndroidViewModel {
         });
     }
 
-    private void importBatch(List<Uri> selected, int total, int duplicateUris, State before,
-            ImportInstructions instructions) {
-        int saved = 0;
-        int failed = 0;
-        int duplicates = duplicateUris;
-        int needsReview = 0;
-        int unavailableReferences = 0;
-        DeepSeekTagger tagging = null;
-        if (instructions != null && deepSeek.isEnabled()) {
-            ContentResolver resolver = getApplication().getContentResolver();
-            List<DeepSeekTagger.Guide> guides = new ArrayList<>();
-            for (ImportReferenceGroup group : instructions.groups) {
-                List<String> previews = new ArrayList<>();
-                for (Uri image : group.images) {
-                    try {
-                        previews.add(DeepSeekImages.reference(resolver, image));
-                    } catch (IOException | RuntimeException error) {
-                        unavailableReferences++;
-                    }
-                }
-                if (!group.prompt.isEmpty() || !previews.isEmpty()) {
-                    guides.add(new DeepSeekTagger.Guide(group.prompt, previews));
-                }
-            }
-            DeepSeekReferences references = instructions.compareSamples
-                    ? new DeepSeekReferences(before.categories, before.stickers) : null;
-            tagging = new DeepSeekTagger(deepSeek, guides, references);
-        }
-        for (int index = 0; index < total; index++) {
-            try {
-                int previousReviewCount = tagging == null ? 0 : tagging.reviewCount();
-                LibraryStore.ImportResult result = store.importImage(selected.get(index), tagging);
-                if (result == LibraryStore.ImportResult.DUPLICATE) {
-                    duplicates++;
-                } else {
-                    saved++;
-                    if (tagging != null) {
-                        needsReview += tagging.reviewCount() - previousReviewCount;
-                    }
-                }
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-                failed += total - index;
-                break;
-            } catch (IOException | RuntimeException error) {
-                Log.w("StickerLibrary", "Could not import selected image", error);
-                failed++;
-            }
-            state.postValue(before.withStatus(true, index + 1, total, ""));
-        }
-
-        StringBuilder result = new StringBuilder("已导入 ").append(saved).append(" 张");
-        if (duplicates > 0) {
-            result.append("，已跳过 ").append(duplicates).append(" 张重复图片");
-        }
-        if (failed > 0) {
-            result.append("，").append(failed).append(" 张导入失败"
-                    + "（请检查图片格式、文件是否损坏及大小是否超过 40 MB）");
-        }
-        if (tagging != null && tagging.incomplete() > 0) {
-            result.append("。有 ").append(tagging.incomplete()).append(" 张未完成 DeepSeek 整理。")
-                    .append(tagging.errorMessage());
-        }
-        if (needsReview > 0) {
-            result.append("。有 ").append(needsReview).append(" 张已标为「待确认」，可搜索 #待确认。");
-        }
-        if (unavailableReferences > 0) {
-            result.append("。有 ").append(unavailableReferences).append(" 张参考图无法读取，已跳过。");
-        }
-        if (selected.size() > total) {
-            result.append("。每批最多导入 ").append(LibraryStore.MAX_IMPORT_COUNT)
-                    .append(" 张，请分批导入其余图片");
-        }
-        finishUpdate(before, result.toString(), duplicates);
-    }
-
     private void update(Runnable operation, String busyMessage, String errorMessage) {
         pendingOperations.addLast(previous -> runUpdate(previous, operation, busyMessage, errorMessage));
         startNextOperation();
     }
 
     private void runUpdate(State previous, Runnable operation, String busyMessage, String errorMessage) {
-        state.setValue(previous.withStatus(true, 0, 0, busyMessage));
+        libraryState = previous.withStatus(true, 0, 0, busyMessage);
+        renderState();
         STORAGE.execute(() -> {
             try {
                 operation.run();
             } catch (RuntimeException error) {
                 Log.w("StickerLibrary", "Could not update library", error);
-                publishResult(previous.withStatus(false, 0, 0, errorMessage), 0);
+                publishResult(previous.withStatus(false, 0, 0, errorMessage));
                 return;
             }
-            finishUpdate(previous, "", 0);
+            finishUpdate(previous, "");
         });
     }
 
@@ -455,26 +414,26 @@ public final class LibraryViewModel extends AndroidViewModel {
         return new State(store.listAll(), store.listCategories(), false, 0, 0, message);
     }
 
-    private void finishUpdate(State previous, String message, int duplicates) {
+    private void finishUpdate(State previous, String message) {
         try {
-            publishResult(readLibrary(message), duplicates);
+            publishResult(readLibrary(message));
         } catch (RuntimeException error) {
             Log.e("StickerLibrary", "Could not refresh library", error);
-            publishResult(previous.withStatus(false, 0, 0, "无法刷新表情包库，请重新打开应用。"),
-                    duplicates);
+            publishResult(previous.withStatus(false, 0, 0, "无法刷新表情包库，请重新打开应用。"));
         }
     }
 
-    private void publishResult(State result, int duplicates) {
+    private void publishResult(State result) {
         main.post(() -> {
-            pendingDuplicateCount += duplicates;
-            state.setValue(result);
+            libraryState = result;
+            renderState();
             startNextOperation();
         });
     }
 
     @Override
     protected void onCleared() {
+        ImportService.progress.removeObserver(importObserver);
         pendingOperations.clear();
         STORAGE.execute(store::close);
     }
