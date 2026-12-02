@@ -150,6 +150,10 @@ final class DeepSeekTagger {
         return incomplete == 0 ? null : "有图片的 AI 结果不完整，可在详情中重试。";
     }
 
+    String batchError() {
+        return batchError;
+    }
+
     int reviewCount() {
         return reviewCount;
     }

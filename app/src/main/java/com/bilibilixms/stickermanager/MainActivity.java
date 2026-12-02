@@ -1,5 +1,6 @@
 package com.bilibilixms.stickermanager;
 
+import android.Manifest;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
@@ -7,9 +8,11 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.text.LineBreaker;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
@@ -98,6 +101,7 @@ public final class MainActivity extends ComponentActivity {
     private ActivityResultLauncher<String> zipSaver;
     private ActivityResultLauncher<PickVisualMediaRequest> referencePicker;
     private ActivityResultLauncher<PickVisualMediaRequest> singleReferencePicker;
+    private ActivityResultLauncher<String> importNotificationPermission;
     private Dialog detail;
     private AlertDialog libraryDialog;
     private ImportReferenceDialog importPrompt;
@@ -116,6 +120,7 @@ public final class MainActivity extends ComponentActivity {
     private TextView count;
     private LinearLayout statusPanel;
     private TextView status;
+    private Button resumeImport;
     private ProgressBar progress;
     private RecyclerView grid;
     private StickerAdapter adapter;
@@ -174,6 +179,8 @@ public final class MainActivity extends ComponentActivity {
         singleReferencePicker = registerForActivityResult(new ActivityResultContracts.PickVisualMedia(),
                 image -> receiveReferenceImages(image == null ? Collections.emptyList()
                         : Collections.singletonList(image)));
+        importNotificationPermission = registerForActivityResult(new ActivityResultContracts.RequestPermission(),
+                ignored -> {});
         if (saved != null) {
             filter = saved.getString("category");
             restoredDetail = saved.getString("detail");
@@ -219,6 +226,12 @@ public final class MainActivity extends ComponentActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        ImportService.resumeIfPending(this);
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         importSharedImages(intent);
@@ -261,7 +274,19 @@ public final class MainActivity extends ComponentActivity {
             model.addImportDraft(selected);
             showImportPrompt();
         } else {
-            model.importImages(selected, null);
+            submitImport(selected, null);
+        }
+    }
+
+    private void submitImport(List<Uri> selected, LibraryViewModel.ImportInstructions instructions) {
+        model.importImages(selected, instructions);
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            SharedPreferences prefs = getSharedPreferences("import_preferences", MODE_PRIVATE);
+            if (!prefs.getBoolean("askedNotifications", false)) {
+                prefs.edit().putBoolean("askedNotifications", true).apply();
+                importNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);
+            }
         }
     }
 
@@ -271,7 +296,7 @@ public final class MainActivity extends ComponentActivity {
             return;
         }
         importPrompt = new ImportReferenceDialog(this, draft, images, group -> chooseReferenceImages(draft, group),
-                instructions -> model.importImages(draft.images, instructions), () -> {
+                instructions -> submitImport(draft.images, instructions), () -> {
                     importPrompt = null;
                     model.finishImportDraft();
                     showImportPrompt();
@@ -639,6 +664,10 @@ public final class MainActivity extends ComponentActivity {
         statusPanel.addView(status, new LinearLayout.LayoutParams(MATCH, WRAP));
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         statusPanel.addView(progress, new LinearLayout.LayoutParams(MATCH, dp(8)));
+        resumeImport = Ui.button(this, "继续导入", Ui.SURFACE, Ui.PRIMARY);
+        resumeImport.setVisibility(View.GONE);
+        resumeImport.setOnClickListener(view -> ImportService.resume(this));
+        statusPanel.addView(resumeImport, pageRow(0, 5, 0));
     }
 
     private void createContent(LinearLayout page, Runnable startImport) {
@@ -799,9 +828,12 @@ public final class MainActivity extends ComponentActivity {
         updateSelection();
         updateCategoryView();
         updateStatusVisibility();
+        boolean paused = model.importPaused();
+        resumeImport.setVisibility(paused && !state.busy ? View.VISIBLE : View.GONE);
         progress.setVisibility(state.total > 0 ? View.VISIBLE : View.GONE);
         if (state.total > 0) {
-            status.setText("正在导入 " + state.processed + " / " + state.total + " 张");
+            status.setText(state.message + (paused ? "\n已处理 " : " ")
+                    + state.processed + " / " + state.total + " 张");
             progress.setMax(state.total);
             progress.setProgress(state.processed);
         } else {

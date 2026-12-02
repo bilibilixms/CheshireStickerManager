@@ -110,6 +110,7 @@ final class TutorialPage extends LinearLayout {
         LinearLayout submit = step(guide, "3. 确定这批要用哪些组",
                 "点「开始导入」会提交所有已添加内容的组，DeepSeek 根据每张图片的内容参考符合的规则。只想使用某一组时，这批只保留那组。完全不填时，可点「跳过参考」直接识别。");
         paragraph(submit, "想归入已有分类，可先把几张确认过的样图放进该分类，再勾选「用已有分类的样图核对」。符合样图时才会归类。参考图仅供这次识别使用。", 10);
+        paragraph(submit, "确认后会先保存原图，切到其他应用也能继续处理。识别中断时，可回到主页点「继续导入」。", 10);
 
         LinearLayout after = step(guide, "入库后的操作",
                 "详情里可编辑图中文字、标签和分类。每张表情最多选 5 个分类，长按多选后可批量改分类。");
