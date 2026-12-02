@@ -9,6 +9,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,6 +22,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.IOException;
 import java.util.Collections;
@@ -34,6 +36,7 @@ final class StickerDetail {
     private final Sticker sticker;
     private final List<LibraryCategory> categories;
     private final LibraryViewModel model;
+    private final ExecutorService images;
     private final Dialog dialog;
     private final ImageView image;
     private final ProgressBar loading;
@@ -41,11 +44,12 @@ final class StickerDetail {
     private AlertDialog confirmation;
 
     StickerDetail(Activity activity, Sticker sticker, List<LibraryCategory> categories,
-            LibraryViewModel model, boolean editable, Runnable saveAnimation) {
+            LibraryViewModel model, ExecutorService images, boolean editable, Runnable saveAnimation) {
         this.activity = activity;
         this.sticker = sticker;
         this.categories = categories;
         this.model = model;
+        this.images = images;
         dialog = new Dialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -119,10 +123,11 @@ final class StickerDetail {
         action(management, "移除", Ui.PAGE, Ui.RED, this::confirmRemoval).setEnabled(editable);
 
         LinearLayout edits = row(body, 8);
-        action(edits, "编辑标签", Ui.PAGE, Ui.INK, this::editTags).setEnabled(editable);
         action(edits, "编辑图中文字", Ui.PAGE, Ui.INK, this::editImageText).setEnabled(editable);
+        action(edits, "重新提取文字", Ui.PAGE, Ui.INK, this::reextractImageText).setEnabled(editable);
 
         LinearLayout organization = row(body, 8);
+        action(organization, "编辑标签", Ui.PAGE, Ui.INK, this::editTags).setEnabled(editable);
         action(organization, sticker.favorite ? "取消收藏" : "收藏", Ui.ACCENT_SURFACE, Ui.PRIMARY, () -> {
             dialog.dismiss();
             model.toggleFavorite(sticker);
@@ -147,8 +152,46 @@ final class StickerDetail {
     }
 
     private void editImageText() {
-        editField("编辑图中文字", "保存的文字可在主页搜索。", "输入图片中的文字", sticker.recognizedText,
+        editImageText("编辑图中文字", "保存的文字可在主页搜索。", sticker.recognizedText);
+    }
+
+    private void editImageText(String title, String message, String initial) {
+        editField(title, message, "输入图片中的文字", initial,
                 value -> model.setImageText(sticker, value), new InputFilter.LengthFilter(Sticker.MAX_IMAGE_TEXT_LENGTH));
+    }
+
+    private void reextractImageText() {
+        AlertDialog progress = new AlertDialog.Builder(activity)
+                .setTitle("重新提取文字")
+                .setMessage("正在离线识字…")
+                .setNegativeButton("取消", null)
+                .show();
+        confirmation = progress;
+        Future<?> extraction = images.submit(() -> {
+            String text;
+            try (StickerTextRecognizer recognizer = new StickerTextRecognizer()) {
+                text = recognizer.recognize(sticker.file);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (RuntimeException error) {
+                Log.w("StickerDetail", "Could not extract image text", error);
+                text = "";
+            }
+            String result = text;
+            activity.runOnUiThread(() -> {
+                if (!dialog.isShowing() || !progress.isShowing()) {
+                    return;
+                }
+                progress.dismiss();
+                if (result.isEmpty()) {
+                    Toast.makeText(activity, "未能从图片中提取文字。", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                editImageText("重新提取文字", "可核对或修改提取结果，保存后更新图片文字。", result);
+            });
+        });
+        progress.setOnDismissListener(ignored -> extraction.cancel(true));
     }
 
     private void editField(String title, String message, String hint, String initial,
@@ -178,7 +221,7 @@ final class StickerDetail {
                 .show();
     }
 
-    Dialog show(ExecutorService images, Runnable onDismiss) {
+    Dialog show(Runnable onDismiss) {
         dialog.show();
         int available = activity.getResources().getConfiguration().screenWidthDp;
         dialog.getWindow().setLayout(Ui.dp(activity, Math.min(480, available - 28)),

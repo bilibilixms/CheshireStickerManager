@@ -91,21 +91,19 @@ final class TutorialPage extends LinearLayout {
     private LinearLayout buildImageGuide() {
         LinearLayout guide = Ui.column(activity);
         LinearLayout select = step(guide, "1. 选择要入库的图片",
-                "在主页点「导入」，选「系统照片」或「文件目录」。也可以在相册选图后，用系统「分享」发送到「柴郡表情包」。");
+                "导入前，如果库里还没有对应的角色分类，请先到「分类管理」手动创建。");
+        paragraph(select, "在主页点「导入」，选「系统照片」或「文件目录」。也可以在相册选图后，用系统「分享」发送到「柴郡表情包」。", 10);
         addPicture(select, R.drawable.tutorial_import_source, "导入图片窗口中的系统照片和文件目录选项");
 
-        LinearLayout references = step(guide, "2. 按识别规则分组",
-                "开启 DeepSeek 后，选完图会出现「本批分类参考」。点上方的「第 1 组」或「第 2 组」切换要编辑的组。点「新增一组」可以再写一条规则。每批最多 "
-                        + ImportReferenceGroup.MAX_GROUPS + " 组，每组最多 " + ImportReferenceGroup.MAX_PROMPT_CHARACTERS
-                        + " 字，最多可附 " + ImportReferenceGroup.MAX_IMAGES + " 张同类参考图。");
+        LinearLayout references = step(guide, "2. 按角色创建分类参考组",
+                "开启 DeepSeek 后，选完图会出现「本批分类参考」。一个角色用一组，在提示词里写明角色名和对应的分类名。点「新增一组」可以添加下一个角色，点上方的分组按钮切换编辑。每批最多 "
+                        + ImportReferenceGroup.MAX_GROUPS + " 组。每组提示词最多 " + ImportReferenceGroup.MAX_PROMPT_CHARACTERS
+                        + " 字，可附最多 " + ImportReferenceGroup.MAX_IMAGES + " 张该角色的参考图。");
         addPicture(references, R.drawable.tutorial_reference_groups,
                 "本批分类参考窗口，选中了第 1 组，填写了柴郡提示词并添加了一张参考图");
         addExample(references, "第 1 组  认角色",
                 "角色和参考图里的柴郡相似时，优先核对「柴郡」分类。拿不准就跳过这个分类。",
                 "参考图可以放几张确认是柴郡的不同表情。");
-        addExample(references, "第 2 组  认文字",
-                "图片里写着「晚安」或「早点睡」时，加上「晚安」标签。",
-                "文字规则写清楚后，也可以只填提示词。");
 
         LinearLayout submit = step(guide, "3. 确定这批要用哪些组",
                 "点「开始导入」会提交所有已添加内容的组，DeepSeek 根据每张图片的内容参考符合的规则。只想使用某一组时，这批只保留那组。完全不填时，可点「跳过参考」直接识别。");
@@ -113,7 +111,7 @@ final class TutorialPage extends LinearLayout {
         paragraph(submit, "确认后会先保存原图，切到其他应用也能继续处理。识别中断时，可回到主页点「继续导入」。", 10);
 
         LinearLayout after = step(guide, "入库后的操作",
-                "详情里可编辑图中文字、标签和分类。每张表情最多选 5 个分类，长按多选后可批量改分类。");
+                "详情里可编辑图中文字、标签和分类。点「重新提取文字」可离线识字，核对结果后保存。每张表情最多选 5 个分类，长按多选后可批量改分类。");
         paragraph(after, "动图可以先点「保存原动图」，再从微信或 QQ 聊天里的「文件」入口发送。批量备份可在「设置」里导出 ZIP。", 10);
         return guide;
     }
