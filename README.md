@@ -77,7 +77,7 @@ Windows PowerShell 使用 `./gradlew.bat :app:assembleDebug`。生成的 APK 位
 
 ## 提交前检查
 
-提交 Pull Request 前，请用 JDK 17 和 Android SDK Platform 36 运行本地 CI。它会执行 Android Lint、本地单元测试和调试包构建。
+推送代码或提交 Pull Request 前，请用 JDK 17 和 Android SDK Platform 36 运行本地 CI。它会执行 Android Lint、本地单元测试和调试包构建。
 
 ```bash
 ./gradlew :app:ci
@@ -89,4 +89,5 @@ Windows PowerShell 使用 `./gradlew.bat :app:assembleDebug`。生成的 APK 位
 git config --local core.hooksPath .githooks
 ```
 
-Pull Request 提交或更新后，GitHub Actions 会运行同一套检查，结果显示在 PR 的 **Checks** 页签。
+- 仓库所有者 `bilibilixms` 的日常改动，在本地 CI 通过后可直接推送到 `main`。
+- 大版本更新和其他账号的改动先提交 Pull Request，等 **Checks** 页签中的 `Android checks` 通过后再合并。
