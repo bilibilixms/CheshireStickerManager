@@ -16,12 +16,14 @@ import java.util.Set;
 
 final class ImportQueue {
     static final int SOURCE = 0;
-    static final int AI = 1;
+    // Imports awaiting AI in v0.25 resume at local text recognition first.
+    static final int OCR = 1;
     static final int SAVED = 2;
     static final int DUPLICATE = 3;
     static final int FAILED = 4;
     static final int AI_INCOMPLETE = 5;
     static final int REVIEW = 6;
+    static final int AI = 7;
 
     private static final String BATCHES = "import_batches";
     private static final String ITEMS = "import_items";
@@ -63,7 +65,7 @@ final class ImportQueue {
     }
 
     static final class Stats {
-        final int[] states = new int[REVIEW + 1];
+        final int[] states = new int[AI + 1];
         int total;
 
         void move(int from, int to) {
@@ -72,11 +74,11 @@ final class ImportQueue {
         }
 
         int processed() {
-            return total - states[SOURCE] - states[AI];
+            return total - states[SOURCE] - states[OCR] - states[AI];
         }
 
         int saved() {
-            return states[SAVED] + states[AI] + states[AI_INCOMPLETE] + states[REVIEW];
+            return states[SAVED] + states[OCR] + states[AI] + states[AI_INCOMPLETE] + states[REVIEW];
         }
     }
 

@@ -84,7 +84,7 @@ final class TutorialPage extends LinearLayout {
                 "应用设置里的 DeepSeek 自动整理开关和填写 API Key 按钮");
 
         step(guide, "3. 开启自动整理",
-                "保存后，打开「DeepSeek 自动整理」开关。联网导入时会自动识字、打标签和核对分类，费用由该密钥对应的账户承担。");
+                "保存后，打开「DeepSeek 自动整理」开关。图片文字在手机本地提取。联网时，DeepSeek 根据图片和已识别的文字补标签、核对分类，费用由该密钥对应的账户承担。");
         return guide;
     }
 

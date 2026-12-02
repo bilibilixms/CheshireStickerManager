@@ -47,7 +47,7 @@ final class ImportProcessor {
         }
         for (ImportQueue.Item item : ImportQueue.items(store.getReadableDatabase(), batch.id, ImportQueue.SOURCE)) {
             if (temporary.contains(item.uri)) {
-                saveOriginal(item, batch.useAi);
+                saveOriginal(item);
             }
         }
         try {
@@ -104,12 +104,14 @@ final class ImportProcessor {
             publish.accept(ImportService.Progress.running("正在保存原图", stats.total - stats.states[ImportQueue.SOURCE],
                     stats.total, false));
             for (ImportQueue.Item item : originals) {
-                int result = storage(() -> saveOriginal(item, useAi));
+                int result = storage(() -> saveOriginal(item));
                 stats.move(ImportQueue.SOURCE, result);
                 publish.accept(ImportService.Progress.running("正在保存原图", stats.total - stats.states[ImportQueue.SOURCE],
                         stats.total, false));
             }
         }
+
+        extractText(batch, useAi, stats, publish);
 
         int missingReferences = 0;
         List<ImportQueue.Item> pendingAi = storage(() -> ImportQueue.items(store.getReadableDatabase(),
@@ -142,13 +144,37 @@ final class ImportProcessor {
         return ImportService.Progress.finished(message.toString() + "。", duplicates);
     }
 
-    private int saveOriginal(ImportQueue.Item item, boolean useAi) {
+    private int saveOriginal(ImportQueue.Item item) {
         try {
-            return store.importOriginal(item, useAi);
+            return store.importOriginal(item);
         } catch (IOException | IllegalArgumentException | SecurityException error) {
             Log.w("StickerImport", "Could not read selected image", error);
             ImportQueue.mark(store.getWritableDatabase(), item, ImportQueue.FAILED, null);
             return ImportQueue.FAILED;
+        }
+    }
+
+    private void extractText(ImportQueue.Batch batch, boolean useAi, ImportQueue.Stats stats,
+            Consumer<ImportService.Progress> publish) throws Exception {
+        List<ImportQueue.Item> pending = storage(() -> ImportQueue.items(store.getReadableDatabase(),
+                batch.id, ImportQueue.OCR));
+        if (pending.isEmpty()) {
+            return;
+        }
+        publish.accept(ImportService.Progress.running("正在离线识字", stats.total - pending.size(), stats.total, true));
+        int nextState = useAi ? ImportQueue.AI : ImportQueue.SAVED;
+        try (StickerTextRecognizer recognizer = new StickerTextRecognizer()) {
+            for (ImportQueue.Item item : pending) {
+                File source = storage(() -> store.ocrSource(item.digest));
+                String text = source == null ? "" : recognizer.recognize(source);
+                storage(() -> {
+                    store.completeImportOcr(item, text, nextState);
+                    return null;
+                });
+                stats.move(ImportQueue.OCR, nextState);
+                publish.accept(ImportService.Progress.running("正在离线识字", stats.total - stats.states[ImportQueue.OCR],
+                        stats.total, false));
+            }
         }
     }
 
@@ -205,7 +231,7 @@ final class ImportProcessor {
             return new AiOutcome(item, null, ImportQueue.AI_INCOMPLETE, null);
         }
         DeepSeekTagger tagging = new DeepSeekTagger(settings, guides, references);
-        DeepSeekTagger.Result result = tagging.classify(sticker.file, sticker.animated);
+        DeepSeekTagger.Result result = tagging.classify(sticker.file, sticker.animated, sticker.recognizedText);
         int status = tagging.reviewCount() > 0 ? ImportQueue.REVIEW
                 : tagging.incomplete() > 0 ? ImportQueue.AI_INCOMPLETE : ImportQueue.SAVED;
         return new AiOutcome(item, result, status, tagging.batchError());

@@ -332,14 +332,14 @@ public final class LibraryViewModel extends AndroidViewModel {
                 DeepSeekTagger tagging = new DeepSeekTagger(deepSeek);
                 String message = "请在设置中开启 DeepSeek 整理。";
                 try {
-                    DeepSeekTagger.Result result = tagging.classify(sticker.file, sticker.animated);
+                    DeepSeekTagger.Result result = tagging.classify(sticker.file, sticker.animated, sticker.recognizedText);
                     if (result != null) {
                         store.applySuggestedMetadata(sticker, result);
                         if (tagging.reviewCount() > 0) {
                             message = "这张表情的 AI 识别未获结果，已添加「待确认」。";
                         } else {
-                            message = result.tags.isEmpty() && result.roleNames.isEmpty() && result.imageText.isEmpty()
-                                    ? "未识别到可补充的文字或标签。" : "DeepSeek 整理完成。";
+                            message = result.tags.isEmpty() && result.roleNames.isEmpty()
+                                    ? "未识别到可补充的标签。" : "DeepSeek 整理完成。";
                         }
                     } else if (tagging.errorMessage() != null) {
                         message = tagging.errorMessage();
