@@ -51,6 +51,9 @@ final class ProjectInfo extends ScrollView {
 
         addSection(content, "更新与修复");
         addRow(content, Ui.text(context, "v" + BuildConfig.VERSION_NAME + " · 本次更新", 14, Ui.INK, true), 8);
+        addBody(content, "仅靠 AI 识字时，识别效果和导入效率都不理想。恢复离线 OCR，断网时也能提取并搜索中英文图片文字。", 4);
+        addBody(content, "DeepSeek 负责识别角色、补标签和核对分类。离线识字支持后台导入和断点续跑，手动修正的文字会保留。", 6);
+        addRow(content, Ui.text(context, "v0.25", 14, Ui.INK, true), 12);
         addBody(content, "导入时先保存原图，再同时识别最多 3 张表情。切到其他应用后仍可继续，允许通知后可查看进度。", 4);
         addBody(content, "逐张保存导入进度。识别中断后可点「继续导入」，系统停止应用后可重新打开恢复。", 6);
         addRow(content, Ui.text(context, "v0.24", 14, Ui.INK, true), 12);

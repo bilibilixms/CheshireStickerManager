@@ -128,7 +128,7 @@ final class StickerDetail {
             model.toggleFavorite(sticker);
         }).setEnabled(editable);
         if (model.deepSeek().isEnabled()) {
-            action(organization, "AI 识字和补标签", Ui.ACCENT_SURFACE, Ui.PRIMARY, () -> {
+            action(organization, "AI 补标签", Ui.ACCENT_SURFACE, Ui.PRIMARY, () -> {
                 dialog.dismiss();
                 model.organizeSticker(sticker);
             }).setEnabled(editable);

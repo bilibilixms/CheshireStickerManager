@@ -231,7 +231,7 @@ final class LibraryStore extends SQLiteOpenHelper {
                 new String[] { category.id, LibraryCategory.titleKey(LibraryCategory.OTHER.title) });
     }
 
-    int importOriginal(ImportQueue.Item item, boolean useAi) throws IOException {
+    int importOriginal(ImportQueue.Item item) throws IOException {
         ensureDirectory(originals);
         ensureDirectory(incoming);
         File temporary = File.createTempFile("import-", ".part", incoming);
@@ -246,9 +246,8 @@ final class LibraryStore extends SQLiteOpenHelper {
             String extension = extensionFor(scan.mimeType);
             File image = new File(originals, digest + "." + extension);
             String name = displayName(item.uri, "表情包-" + digest.substring(0, 8) + "." + extension);
-            int status = useAi ? ImportQueue.AI : ImportQueue.SAVED;
-            save(temporary, image, digest, name, scan, item, status);
-            return status;
+            save(temporary, image, digest, name, scan, item);
+            return ImportQueue.OCR;
         } finally {
             removeFile(temporary);
         }
@@ -343,11 +342,29 @@ final class LibraryStore extends SQLiteOpenHelper {
         try {
             insertTags(db, sticker.digest, suggestedTags(result, matchedCategories(db, result)),
                     SQLiteDatabase.CONFLICT_IGNORE);
-            if (!result.imageText.isEmpty()) {
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    File ocrSource(String digest) {
+        try (Cursor row = getReadableDatabase().query(TABLE, new String[] { "filename" },
+                "digest = ? AND text_edited = 0", new String[] { digest }, null, null, null)) {
+            return row.moveToFirst() ? new File(originals, row.getString(0)) : null;
+        }
+    }
+
+    void completeImportOcr(ImportQueue.Item item, String text, int nextState) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            if (!text.isEmpty()) {
                 ContentValues row = new ContentValues();
-                row.put("recognized_text", result.imageText);
-                db.update(TABLE, row, "digest = ? AND text_edited = 0", new String[] { sticker.digest });
+                row.put("recognized_text", text);
+                db.update(TABLE, row, "digest = ? AND text_edited = 0", new String[] { item.digest });
             }
+            ImportQueue.mark(db, item, nextState, item.digest);
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
@@ -371,11 +388,6 @@ final class LibraryStore extends SQLiteOpenHelper {
                     insertCategories(db, item.digest, ids);
                 }
                 insertTags(db, item.digest, suggestedTags(result, matches), SQLiteDatabase.CONFLICT_IGNORE);
-                if (!result.imageText.isEmpty()) {
-                    ContentValues values = new ContentValues();
-                    values.put("recognized_text", result.imageText);
-                    db.update(TABLE, values, "digest = ? AND text_edited = 0", new String[] { item.digest });
-                }
             }
             ImportQueue.mark(db, item, status, item.digest);
             db.setTransactionSuccessful();
@@ -433,7 +445,7 @@ final class LibraryStore extends SQLiteOpenHelper {
     }
 
     private void save(File temporary, File image, String digest, String name, StickerImages.Scan scan,
-            ImportQueue.Item item, int status) throws IOException {
+            ImportQueue.Item item) throws IOException {
         SQLiteDatabase db = getWritableDatabase();
         ContentValues values = new ContentValues();
         values.put("digest", digest);
@@ -450,7 +462,7 @@ final class LibraryStore extends SQLiteOpenHelper {
             db.beginTransaction();
             try {
                 db.insertOrThrow(TABLE, null, values);
-                ImportQueue.mark(db, item, status, digest);
+                ImportQueue.mark(db, item, ImportQueue.OCR, digest);
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
